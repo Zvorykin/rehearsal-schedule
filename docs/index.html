@@ -119,10 +119,11 @@
       /* Big "+" in each all-day cell from today on: a click there opens the booking dialog. */
       body.can-book .fc-timegrid .fc-daygrid-day:not(.fc-day-past) .fc-daygrid-day-frame { position: relative; cursor: pointer; }
       body.can-book .fc-timegrid .fc-daygrid-day:not(.fc-day-past) .fc-daygrid-day-frame::after {
-        content: '+'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-        font-size: 1.4em; line-height: 1; font-weight: 900; color: var(--muted); opacity: 0.6; pointer-events: none;
+        /* U+271A heavy cross: a text glyph, never shown as a color emoji. */
+        content: '\271A'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+        font-size: 1.2em; line-height: 1; color: var(--text); pointer-events: none;
       }
-      body.can-book .fc-timegrid .fc-daygrid-day:not(.fc-day-past):hover .fc-daygrid-day-frame::after { color: var(--accent); opacity: 1; }
+      body.can-book .fc-timegrid .fc-daygrid-day:not(.fc-day-past):hover .fc-daygrid-day-frame::after { color: var(--accent); }
       /* Low all-day row: no empty band under its events. */
       .fc .fc-timegrid .fc-daygrid-body-natural .fc-daygrid-day-events { margin-bottom: 0; min-height: 1.6em; }
 
