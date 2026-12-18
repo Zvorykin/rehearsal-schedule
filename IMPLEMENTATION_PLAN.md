@@ -71,6 +71,7 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 - 2026-12-18: page loads faster: the calendar renders at once, `whoami` and the first `listSlots` run in parallel, "Загрузка…" shows while loading, and in week view the previous and next weeks are prefetched (cached 2 minutes, cleared on own changes).
 - 2026-12-18: added a 08:00–11:00 period before the others; the grid and the dialog's time inputs now run 08:00–23:00. The all-day row (a "+" per day, label removed later) books the first period (08:00–11:00).
 - 2026-12-18: all-day row has no label and is lower; guitar emoji favicon.
+- 2026-12-18: modern restyle (card calendar, light grid with striped periods, rounded bookings with a band-color strip, soft buttons, pill legend, blurred dialog backdrop) with a dark theme; the header button switches Авто/Светлая/Тёмная and is remembered in localStorage.
 - Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases
