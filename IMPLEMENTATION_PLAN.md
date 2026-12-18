@@ -34,7 +34,7 @@ docs/index.html + FullCalendar   --fetch POST /exec-->  Code.js  --Advanced Cale
 ### Configuration (Script Properties, set by `setup()`)
 
 - `CALENDAR_ID`: ID of the `Rehearsal room` calendar. `setup()` creates the calendar if the property is empty.
-- `BAND_LIST`: JSON `[{id, name, color, token}]`. The admin adds bands from the page ("Ссылки" dialog → "Новая группа"); the new band's link appears in the same dialog. (Until 2026-12-18 bands were in `bands.json`; migrated with their tokens.)
+- `BAND_LIST`: JSON `[{id, name, color, token}]`. The admin manages bands from the page ("Группы" dialog): add, rename, recolor, delete, copy links. Renaming keeps the link. Deleting a band disables its link and keeps its bookings in the calendar (grey, admin-only); Google Calendar event titles keep the name they were created with. (Until 2026-12-18 bands were in `bands.json`; migrated with their tokens.)
 - `ADMIN_TOKEN`: random token for the owner's link.
 
 Tokens are generated with `Utilities.getUuid()`. Rotating a leaked token means changing it in Script Properties and sending the band the new link.

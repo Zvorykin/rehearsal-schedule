@@ -5,8 +5,8 @@
  * Script Properties:
  *   CALENDAR_ID  ID of the "Rehearsal room" calendar (created by setup())
  *   ADMIN_TOKEN  token of the owner's edit-everything link (created by setup())
- *   BAND_LIST    JSON [{id, name, color, token}]; the admin adds bands from the page
- *                ("Ссылки" dialog). The token is the secret in the band's link.
+ *   BAND_LIST    JSON [{id, name, color, token}]; the admin manages bands from the page
+ *                ("Группы" dialog). The token is the secret in the band's link.
  */
 
 const CALENDAR_NAME = 'Rehearsal room';
@@ -42,7 +42,10 @@ function setup() {
  * Request body: {"action": "<name>", ...arguments}. Response: {"ok": true, "data": ...}
  * or {"ok": false, "error": "<message>"}.
  */
-const API = { whoami, links, addBand, listSlots, createSlot, moveSlot, deleteSlot };
+const API = {
+  whoami, listSlots, createSlot, moveSlot, deleteSlot,
+  listBands, addBand, updateBand, deleteBand,
+};
 
 const MAX_SLOT_HOURS = 12;
 const MAX_REPEAT_DAYS = 366;
@@ -73,37 +76,84 @@ function whoami({ token }) {
   return { me, bands: bands.map(({ id, name, color }) => ({ id, name, color })) };
 }
 
-/** Admin only: the secret link of every band, and the view-only link. */
-function links({ token }) {
+/*
+ * Band management, admin only ("Группы" dialog). Each call returns the admin view:
+ * the view-only link and every band with its secret link.
+ * Deleting a band keeps its bookings in the calendar: they show grey and only the admin can edit them.
+ */
+function listBands({ token }) {
   requireAdmin(token);
-  return [{ name: 'Только просмотр', url: PAGE_URL }].concat(getBands().map(band => ({
-    name: band.name,
-    url: PAGE_URL + '?band=' + encodeURIComponent(band.token),
-  })));
+  return adminView(getBands());
 }
 
-/** Admin only: adds a band with a new secret link. Returns the updated band list (without tokens). */
 function addBand({ token, name, color }) {
   requireAdmin(token);
+  return changeBands(bands => {
+    const cleanName = checkBand(bands, null, name, color);
+    bands.push({ id: Utilities.getUuid().slice(0, 8), name: cleanName, color, token: Utilities.getUuid() });
+  });
+}
+
+/** Renames and recolors a band; its link stays the same. */
+function updateBand({ token, bandId, name, color }) {
+  requireAdmin(token);
+  return changeBands(bands => {
+    const band = findBand(bands, bandId);
+    band.name = checkBand(bands, bandId, name, color);
+    band.color = color;
+  });
+}
+
+function deleteBand({ token, bandId }) {
+  requireAdmin(token);
+  return changeBands(bands => {
+    bands.splice(bands.indexOf(findBand(bands, bandId)), 1);
+  });
+}
+
+function adminView(bands) {
+  return {
+    viewUrl: PAGE_URL,
+    bands: bands.map(band => ({
+      id: band.id,
+      name: band.name,
+      color: band.color,
+      url: PAGE_URL + '?band=' + encodeURIComponent(band.token),
+    })),
+  };
+}
+
+/** Read-modify-write of the band list under a lock, so two admin tabs cannot overwrite each other. */
+function changeBands(mutate) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) throw new Error('Сервер занят. Попробуйте ещё раз.');
+  try {
+    const bands = getBands();
+    mutate(bands);
+    PropertiesService.getScriptProperties().setProperty('BAND_LIST', JSON.stringify(bands));
+    return adminView(bands);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function findBand(bands, bandId) {
+  const band = bands.find(b => b.id === bandId);
+  if (!band) throw new Error('Группа не найдена. Обновите страницу.');
+  return band;
+}
+
+/** Validates a band's name and color; returns the trimmed name. */
+function checkBand(bands, exceptId, name, color) {
   const cleanName = typeof name === 'string' ? name.trim() : '';
   if (!cleanName || cleanName.length > MAX_BAND_NAME) {
     throw new Error('Название группы: от 1 до ' + MAX_BAND_NAME + ' символов.');
   }
   if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) throw new Error('Неверный цвет.');
-
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) throw new Error('Сервер занят. Попробуйте ещё раз.');
-  try {
-    const bands = getBands();
-    if (bands.some(band => band.name.toLowerCase() === cleanName.toLowerCase())) {
-      throw new Error('Группа «' + cleanName + '» уже есть.');
-    }
-    bands.push({ id: Utilities.getUuid().slice(0, 8), name: cleanName, color, token: Utilities.getUuid() });
-    PropertiesService.getScriptProperties().setProperty('BAND_LIST', JSON.stringify(bands));
-    return bands.map(({ id, name, color }) => ({ id, name, color }));
-  } finally {
-    lock.releaseLock();
+  if (bands.some(band => band.id !== exceptId && band.name.toLowerCase() === cleanName.toLowerCase())) {
+    throw new Error('Группа «' + cleanName + '» уже есть.');
   }
+  return cleanName;
 }
 
 /**

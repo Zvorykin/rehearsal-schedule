@@ -16,8 +16,8 @@
       #status { color: #555; }
       #legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; font-size: 14px; }
       #legend span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; background: var(--color); }
-      #error, #slot-error, #band-error { color: #b71c1c; margin: 0 0 8px; }
-      #error:empty, #slot-error:empty, #band-error:empty { display: none; }
+      #error, #slot-error, #bands-error { color: #b71c1c; margin: 0 0 8px; }
+      #error:empty, #slot-error:empty, #bands-error:empty { display: none; }
       /* Wider first column with the "Добавить" label centered (FullCalendar caps it at 60px). */
       .fc .fc-timegrid-axis-cushion { max-width: none; }
       .fc .fc-timegrid-axis-cushion, .fc .fc-timegrid-slot-label-cushion { padding: 0 12px; }
@@ -30,9 +30,10 @@
       #slot-delete { margin-right: auto; color: #b71c1c; }
       dialog fieldset { border: none; padding: 0; margin: 0 0 8px; }
       dialog fieldset label, #slot-repeat-row { justify-content: flex-start; gap: 6px; }
-      #links-list { list-style: none; padding: 0; margin: 0; }
-      #links-list li { display: grid; grid-template-columns: 9em 1fr auto; gap: 8px; align-items: center; margin-bottom: 8px; }
-      #links-list input { min-width: 0; }
+      #bands-list { list-style: none; padding: 0; margin: 0 0 8px; }
+      #bands-list li { display: grid; grid-template-columns: 3em minmax(8em, 1fr) auto auto auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+      #bands-list input[type=text] { min-width: 0; }
+      .danger { color: #b71c1c; }
       #band-form { border-top: 1px solid #ddd; margin-top: 12px; padding-top: 12px; }
       #band-form h3 { margin: 0 0 8px; font-size: 16px; }
       .hint { color: #555; margin: 0 0 12px; max-width: 32em; }
@@ -48,7 +49,7 @@
   <body>
     <header>
       <span id="who"></span>
-      <button type="button" id="links-open" hidden>Ссылки</button>
+      <button type="button" id="bands-open" hidden>Группы</button>
       <span id="status" aria-live="polite"></span>
     </header>
     <div id="legend"></div>
@@ -77,18 +78,19 @@
       </form>
     </dialog>
 
-    <dialog id="links-dialog" aria-labelledby="links-title">
-      <h2 id="links-title">Ссылки</h2>
-      <p class="hint">Ссылка группы работает как пароль: по ней можно менять брони группы. Отправляйте её только участникам группы.</p>
-      <ul id="links-list"></ul>
+    <dialog id="bands-dialog" aria-labelledby="bands-title">
+      <h2 id="bands-title">Группы</h2>
+      <p class="hint">Ссылка группы работает как пароль: по ней можно менять брони группы. Отправляйте её только участникам группы. У удалённой группы ссылка перестаёт работать, а её брони остаются в календаре серыми.</p>
+      <p>Ссылка только для просмотра: <span id="view-copy"></span></p>
+      <ul id="bands-list"></ul>
+      <p id="bands-error" role="alert"></p>
       <form id="band-form">
         <h3>Новая группа</h3>
         <label>Название <input id="band-name" maxlength="40" required></label>
         <label>Цвет <input type="color" id="band-color" value="#43a047"></label>
-        <p id="band-error" role="alert"></p>
-        <div class="buttons"><button type="submit" id="band-add">Добавить группу</button></div>
+        <div class="buttons"><button type="submit">Добавить группу</button></div>
       </form>
-      <div class="buttons"><button type="button" id="links-close">Закрыть</button></div>
+      <div class="buttons"><button type="button" id="bands-close">Закрыть</button></div>
     </dialog>
 
     <script>
@@ -151,60 +153,89 @@
         }
 
         if (me && me.admin) {
-          $('links-open').hidden = false;
-          $('links-open').addEventListener('click', openLinks);
-          $('links-close').addEventListener('click', () => $('links-dialog').close());
-          $('band-form').addEventListener('submit', addBand);
+          $('bands-open').hidden = false;
+          $('bands-open').addEventListener('click', openBands);
+          $('bands-close').addEventListener('click', () => $('bands-dialog').close());
+          $('band-form').addEventListener('submit', async e => {
+            e.preventDefault();
+            if (await changeBands('addBand', { name: $('band-name').value, color: $('band-color').value })) {
+              $('band-name').value = '';
+            }
+          });
         }
 
-        async function openLinks() {
-          $('links-open').disabled = true;
+        async function openBands() {
+          $('bands-open').disabled = true;
           try {
-            await loadLinks();
-            $('band-error').textContent = '';
-            $('links-dialog').showModal();
+            renderBandAdmin(await api('listBands'));
+            $('bands-error').textContent = '';
+            $('bands-dialog').showModal();
           } catch (err) {
             $('error').textContent = err.message;
           } finally {
-            $('links-open').disabled = false;
+            $('bands-open').disabled = false;
           }
         }
 
-        async function addBand(e) {
-          e.preventDefault();
-          $('band-add').disabled = true;
-          $('band-error').textContent = '';
+        // Runs one band change; on success redraws the dialog, the legend and the calendar colors.
+        async function changeBands(action, args) {
+          const buttons = $('bands-dialog').querySelectorAll('button');
+          buttons.forEach(button => { button.disabled = true; });
+          $('bands-error').textContent = '';
           try {
-            renderBands(await api('addBand', { name: $('band-name').value, color: $('band-color').value }));
-            await loadLinks();
-            $('band-name').value = '';
+            const view = await api(action, args);
+            renderBandAdmin(view);
+            renderBands(view.bands);
+            calendar.refetchEvents();
+            return true;
           } catch (err) {
-            $('band-error').textContent = err.message;
+            $('bands-error').textContent = err.message;
+            return false;
           } finally {
-            $('band-add').disabled = false;
+            buttons.forEach(button => { button.disabled = false; });
           }
         }
 
-        async function loadLinks() {
-          const items = await api('links');
-          $('links-list').replaceChildren(...items.map(item => {
+        function button(label, onClick, className) {
+          const el = document.createElement('button');
+          el.type = 'button';
+          el.textContent = label;
+          if (className) el.className = className;
+          el.addEventListener('click', onClick);
+          return el;
+        }
+
+        function copyButton(url, label) {
+          const el = button('Копировать ссылку', async () => {
+            await navigator.clipboard.writeText(url);
+            el.textContent = 'Скопировано';
+            setTimeout(() => { el.textContent = 'Копировать ссылку'; }, 1500);
+          });
+          el.setAttribute('aria-label', 'Копировать ссылку: ' + label);
+          return el;
+        }
+
+        function renderBandAdmin(view) {
+          $('view-copy').replaceChildren(copyButton(view.viewUrl, 'только просмотр'));
+          $('bands-list').replaceChildren(...view.bands.map(band => {
             const row = document.createElement('li');
-            const name = document.createElement('span');
-            name.textContent = item.name;
-            const url = document.createElement('input');
-            url.readOnly = true;
-            url.value = item.url;
-            url.setAttribute('aria-label', 'Ссылка: ' + item.name);
-            url.addEventListener('focus', () => url.select());
-            const copy = document.createElement('button');
-            copy.type = 'button';
-            copy.textContent = 'Копировать';
-            copy.addEventListener('click', async () => {
-              await navigator.clipboard.writeText(item.url);
-              copy.textContent = 'Скопировано';
-              setTimeout(() => { copy.textContent = 'Копировать'; }, 1500);
-            });
-            row.append(name, url, copy);
+            const color = document.createElement('input');
+            color.type = 'color';
+            color.value = band.color;
+            color.setAttribute('aria-label', 'Цвет: ' + band.name);
+            const name = document.createElement('input');
+            name.type = 'text';
+            name.maxLength = 40;
+            name.value = band.name;
+            name.setAttribute('aria-label', 'Название: ' + band.name);
+            const save = button('Сохранить', () =>
+              changeBands('updateBand', { bandId: band.id, name: name.value, color: color.value }));
+            const remove = button('Удалить', () => {
+              if (confirm('Удалить группу «' + band.name + '»? Её ссылка перестанет работать, брони останутся в календаре серыми.')) {
+                changeBands('deleteBand', { bandId: band.id });
+              }
+            }, 'danger');
+            row.append(color, name, save, copyButton(band.url, band.name), remove);
             return row;
           }));
         }
