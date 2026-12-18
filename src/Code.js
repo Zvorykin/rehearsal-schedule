@@ -52,7 +52,9 @@ function setup() {
  * Request body: {"action": "<name>", ...arguments}. Response: {"ok": true, "data": ...}
  * or {"ok": false, "error": "<message>"}.
  */
-const API = { listSlots };
+const API = { whoami, listSlots, createSlot, moveSlot, deleteSlot };
+
+const MAX_SLOT_HOURS = 12;
 
 function doPost(e) {
   let response;
@@ -69,19 +71,89 @@ function doPost(e) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-/**
- * Occurrences between `from` and `to` (RFC 3339), recurring series expanded.
- * Never returns tokens.
- */
+/** Who the link belongs to, and the band list for the legend. Never returns tokens. */
+function whoami({ token }) {
+  const caller = resolveCaller(token);
+  const bands = getBands();
+  let me = null;
+  if (caller && caller.admin) me = { admin: true, name: 'Admin' };
+  else if (caller) me = { bandId: caller.bandId, name: bands.find(b => b.id === caller.bandId).name };
+  return { me, bands: bands.map(({ id, name, color }) => ({ id, name, color })) };
+}
+
+/** Occurrences between `from` and `to` (RFC 3339), recurring series expanded. */
 function listSlots({ token, from, to }) {
   const caller = resolveCaller(token);
   const bands = getBands();
+  return listEvents(parseTime(from), parseTime(to)).map(event => toSlot(event, caller, bands));
+}
+
+/** Books [start, end) for the caller's band; an admin passes `bandId`. */
+function createSlot({ token, start, end, bandId }) {
+  const caller = requireCaller(token);
+  const band = getBands().find(b => b.id === (caller.admin ? bandId : caller.bandId));
+  if (!band) throw new Error('Choose a band.');
+  const range = parseRange(start, end, caller);
+
+  return withLock(() => {
+    assertFree(range, null);
+    const event = Calendar.Events.insert({
+      summary: band.name,
+      start: { dateTime: range.start.toISOString(), timeZone: Session.getScriptTimeZone() },
+      end: { dateTime: range.end.toISOString(), timeZone: Session.getScriptTimeZone() },
+      extendedProperties: { private: { band: band.id } },
+    }, getCalendarId());
+    return toSlot(event, caller, getBands());
+  });
+}
+
+/** Moves or resizes one event (one occurrence, if it belongs to a series). */
+function moveSlot({ token, eventId, start, end }) {
+  const caller = requireCaller(token);
+  const event = getEditableEvent(caller, eventId);
+  const range = parseRange(start, end, caller);
+
+  return withLock(() => {
+    assertFree(range, event.id);
+    const patched = Calendar.Events.patch({
+      start: { dateTime: range.start.toISOString(), timeZone: Session.getScriptTimeZone() },
+      end: { dateTime: range.end.toISOString(), timeZone: Session.getScriptTimeZone() },
+    }, getCalendarId(), event.id);
+    return toSlot(patched, caller, getBands());
+  });
+}
+
+/** Deletes one event (one occurrence, if it belongs to a series). */
+function deleteSlot({ token, eventId }) {
+  const caller = requireCaller(token);
+  const event = getEditableEvent(caller, eventId);
+  Calendar.Events.remove(getCalendarId(), event.id);
+  return { id: event.id };
+}
+
+function toSlot(event, caller, bands) {
+  const bandId = bandOf(event);
+  const band = bands.find(b => b.id === bandId);
+  const allDay = !event.start.dateTime;
+  return {
+    id: event.id,
+    title: band ? band.name : event.summary || 'Busy',
+    start: event.start.dateTime || event.start.date,
+    end: event.end.dateTime || event.end.date,
+    allDay,
+    color: band ? band.color : '#9e9e9e',
+    // All-day events (e.g. "room closed") are edited in Google Calendar only.
+    editable: !allDay && canEdit(caller, bandId),
+  };
+}
+
+function listEvents(from, to) {
   const events = [];
   let pageToken;
   do {
     const page = Calendar.Events.list(getCalendarId(), {
-      timeMin: from,
-      timeMax: to,
+      timeMin: from.toISOString(),
+      timeMax: to.toISOString(),
       singleEvents: true,
       orderBy: 'startTime',
       maxResults: 250,
@@ -90,20 +162,62 @@ function listSlots({ token, from, to }) {
     events.push(...(page.items || []));
     pageToken = page.nextPageToken;
   } while (pageToken);
+  return events;
+}
 
-  return events.map(event => {
-    const bandId = bandOf(event);
-    const band = bands.find(b => b.id === bandId);
-    return {
-      id: event.id,
-      title: band ? band.name : event.summary || 'Busy',
-      start: event.start.dateTime || event.start.date,
-      end: event.end.dateTime || event.end.date,
-      allDay: !event.start.dateTime,
-      color: band ? band.color : '#9e9e9e',
-      editable: canEdit(caller, bandId),
-    };
-  });
+/** Throws if any event other than `exceptId` intersects the range. Touching ends are fine. */
+function assertFree(range, exceptId) {
+  const clash = listEvents(range.start, range.end).find(event => event.id !== exceptId);
+  if (!clash) return;
+  const bands = getBands();
+  const band = bands.find(b => b.id === bandOf(clash));
+  const who = band ? band.name : clash.summary || 'another booking';
+  if (!clash.start.dateTime) throw new Error('The room is booked all day: ' + who + '.');
+  const tz = Session.getScriptTimeZone();
+  const from = Utilities.formatDate(new Date(clash.start.dateTime), tz, 'EEE d MMM HH:mm');
+  const to = Utilities.formatDate(new Date(clash.end.dateTime), tz, 'HH:mm');
+  throw new Error('Overlaps with ' + who + ', ' + from + '–' + to + '.');
+}
+
+function getEditableEvent(caller, eventId) {
+  if (typeof eventId !== 'string' || !eventId) throw new Error('Missing event.');
+  const event = Calendar.Events.get(getCalendarId(), eventId);
+  if (event.status === 'cancelled') throw new Error('This slot no longer exists. Reload the page.');
+  if (!event.start.dateTime) throw new Error('All-day events can be changed only in Google Calendar.');
+  if (!canEdit(caller, bandOf(event))) throw new Error('You can change only your own band\'s slots.');
+  return event;
+}
+
+function parseTime(value) {
+  const date = new Date(value);
+  if (typeof value !== 'string' || isNaN(date.getTime())) throw new Error('Invalid time: ' + value);
+  return date;
+}
+
+function parseRange(start, end, caller) {
+  const range = { start: parseTime(start), end: parseTime(end) };
+  const hours = (range.end - range.start) / 3600000;
+  if (hours <= 0) throw new Error('The slot must end after it starts.');
+  if (hours > MAX_SLOT_HOURS) throw new Error('A slot can be at most ' + MAX_SLOT_HOURS + ' hours long.');
+  if (!caller.admin && range.end <= new Date()) throw new Error('This time is already in the past.');
+  return range;
+}
+
+/** Overlap check and write must run as one step, or two bands can book the same time. */
+function withLock(fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) throw new Error('The schedule is busy. Try again.');
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function requireCaller(token) {
+  const caller = resolveCaller(token);
+  if (!caller) throw new Error('This link can only view the schedule.');
+  return caller;
 }
 
 /** {admin: true}, {bandId}, or null for a missing or unknown token (read-only). */

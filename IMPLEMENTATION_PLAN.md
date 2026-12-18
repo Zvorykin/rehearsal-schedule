@@ -64,6 +64,7 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 
 - Apps Script project: `Rehearsal room 338` (an existing empty project in the personal account), script ID in `.clasp.json`. Sources are in `src/`.
 - 2026-12-18: phases 1 and 2 code pushed (`setup()`, `doGet`, `listSlots`, read-only week view). `setup()` run, web app deployed. Page moved to GitHub Pages; Apps Script now serves only the API (`doGet` removed).
+- 2026-12-18: phase 3 code deployed (`whoami`, `createSlot`, `moveSlot`, `deleteSlot`; ownership, overlap and time checks under a script lock). Rejection paths tested with curl; booking with real band links still to be tested in a browser.
 - Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases

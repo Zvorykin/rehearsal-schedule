@@ -9,18 +9,29 @@
     <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.22/index.global.min.js"></script>
     <style>
       body { margin: 0; padding: 12px; font-family: system-ui, sans-serif; }
+      header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 8px; }
+      #who { font-weight: 600; }
+      #status { color: #555; }
+      #legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; font-size: 14px; }
+      #legend span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; background: var(--color); }
       #error { color: #b71c1c; margin-bottom: 8px; }
       #error:empty { display: none; }
     </style>
   </head>
   <body>
+    <header>
+      <span id="who"></span>
+      <label id="band-pick" hidden>Book for <select id="band-select"></select></label>
+      <span id="status" aria-live="polite"></span>
+    </header>
+    <div id="legend"></div>
     <div id="error" role="alert"></div>
     <div id="calendar"></div>
     <script>
       // Apps Script web app deployment (src/Code.js, doPost). Redeploy to the same ID to keep this URL.
       const API_URL = 'https://script.google.com/macros/s/AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz/exec';
       const token = new URLSearchParams(location.search).get('band') || '';
-      const errorBox = document.getElementById('error');
+      const $ = id => document.getElementById(id);
 
       // Plain-text body keeps this a "simple" CORS request (no preflight, which Apps Script cannot answer).
       async function api(action, args) {
@@ -33,28 +44,94 @@
         return body.data;
       }
 
-      const calendar = new FullCalendar.Calendar(document.getElementById('calendar'), {
-        initialView: 'timeGridWeek',
-        firstDay: 1,
-        height: 'auto',
-        nowIndicator: true,
-        scrollTime: '10:00:00',
-        slotLabelFormat: { hour: '2-digit', minute: '2-digit', hour12: false },
-        eventTimeFormat: { hour: '2-digit', minute: '2-digit', hour12: false },
-        headerToolbar: { left: 'prev,next today', center: 'title', right: 'timeGridWeek,dayGridMonth' },
-        events: (info, success, failure) => {
-          api('listSlots', { from: info.startStr, to: info.endStr })
-            .then(slots => {
-              errorBox.textContent = '';
-              success(slots.map(slot => Object.assign({}, slot, { editable: false })));
-            })
-            .catch(err => {
-              errorBox.textContent = err.message;
-              failure(err);
-            });
-        },
-      });
-      calendar.render();
+      // Runs one change; shows progress and the server's error message. Returns false on failure.
+      async function change(action, args) {
+        $('status').textContent = 'Saving…';
+        $('error').textContent = '';
+        try {
+          await api(action, args);
+          return true;
+        } catch (err) {
+          $('error').textContent = err.message;
+          return false;
+        } finally {
+          $('status').textContent = '';
+        }
+      }
+
+      const timeFormat = { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false };
+      const describe = (start, end) =>
+        start.toLocaleString(undefined, timeFormat) + '–' + end.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+
+      async function main() {
+        const { me, bands } = await api('whoami');
+
+        $('who').textContent = me ? 'Booking as ' + me.name : 'View only: open your band\'s link to book.';
+        $('legend').replaceChildren(...bands.map(band => {
+          const item = document.createElement('span');
+          item.textContent = band.name;
+          item.style.setProperty('--color', band.color);
+          return item;
+        }));
+        if (me && me.admin) {
+          $('band-select').replaceChildren(...bands.map(band => new Option(band.name, band.id)));
+          $('band-pick').hidden = false;
+        }
+
+        const calendar = new FullCalendar.Calendar($('calendar'), {
+          initialView: 'timeGridWeek',
+          firstDay: 1,
+          height: 'auto',
+          nowIndicator: true,
+          scrollTime: '10:00:00',
+          slotLabelFormat: { hour: '2-digit', minute: '2-digit', hour12: false },
+          eventTimeFormat: { hour: '2-digit', minute: '2-digit', hour12: false },
+          headerToolbar: { left: 'prev,next today', center: 'title', right: 'timeGridWeek,dayGridMonth' },
+          selectable: !!me,
+          selectMirror: true,
+          selectOverlap: false,
+          eventOverlap: false,
+          selectLongPressDelay: 300,
+          eventLongPressDelay: 300,
+          selectAllow: info => !info.allDay,
+          eventAllow: info => !info.allDay,
+
+          events: (info, success, failure) => {
+            api('listSlots', { from: info.startStr, to: info.endStr })
+              .then(slots => success(slots.map(slot => Object.assign({ canEdit: slot.editable }, slot))))
+              .catch(err => {
+                $('error').textContent = err.message;
+                failure(err);
+              });
+          },
+
+          select: async info => {
+            calendar.unselect();
+            const bandId = me.admin ? $('band-select').value : me.bandId;
+            const bandName = bands.find(band => band.id === bandId).name;
+            if (!confirm('Book ' + describe(info.start, info.end) + ' for ' + bandName + '?')) return;
+            if (await change('createSlot', { start: info.start.toISOString(), end: info.end.toISOString(), bandId })) {
+              calendar.refetchEvents();
+            }
+          },
+
+          eventChange: async info => {
+            const { event } = info;
+            const ok = await change('moveSlot', { eventId: event.id, start: event.start.toISOString(), end: event.end.toISOString() });
+            if (!ok) info.revert();
+          },
+
+          eventClick: async info => {
+            const { event } = info;
+            if (!event.extendedProps.canEdit) return;
+            if (!confirm('Delete ' + event.title + ', ' + describe(event.start, event.end) + '?')) return;
+            if (await change('deleteSlot', { eventId: event.id })) calendar.refetchEvents();
+          },
+        });
+        calendar.render();
+      }
+
+      main().catch(err => { $('error').textContent = err.message; });
     </script>
   </body>
 </html>
