@@ -16,6 +16,7 @@
       #legend span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; background: var(--color); }
       #error { color: #b71c1c; margin-bottom: 8px; }
       #error:empty { display: none; }
+      .fc .fc-timegrid-slot { height: 4em; }
     </style>
   </head>
   <body>
@@ -59,6 +60,18 @@
         }
       }
 
+      // Default booking periods: 11:00–14:00, 14:00–17:00, 17:00–20:00, 20:00–23:00.
+      // One grid row per period, so a click books exactly one period and drags move by whole periods.
+      const PERIODS = { first: '11:00:00', last: '23:00:00', length: '03:00:00', hours: 3 };
+
+      // Dark text on light band colors (e.g. silver), white text otherwise.
+      function textColorFor(hex) {
+        const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+        return 0.299 * r + 0.587 * g + 0.114 * b > 160 ? '#212121' : '#ffffff';
+      }
+
+      const pad = n => String(n).padStart(2, '0');
+
       const timeFormat = { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false };
       const describe = (start, end) =>
         start.toLocaleString(undefined, timeFormat) + '–' + end.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -83,8 +96,13 @@
           firstDay: 1,
           height: 'auto',
           nowIndicator: true,
-          scrollTime: '10:00:00',
-          slotLabelFormat: { hour: '2-digit', minute: '2-digit', hour12: false },
+          slotMinTime: PERIODS.first,
+          slotMaxTime: PERIODS.last,
+          slotDuration: PERIODS.length,
+          slotLabelContent: arg => {
+            const hour = arg.date.getHours();
+            return pad(hour) + ':00–' + pad(hour + PERIODS.hours) + ':00';
+          },
           eventTimeFormat: { hour: '2-digit', minute: '2-digit', hour12: false },
           headerToolbar: { left: 'prev,next today', center: 'title', right: 'timeGridWeek,dayGridMonth' },
           selectable: !!me,
@@ -98,7 +116,8 @@
 
           events: (info, success, failure) => {
             api('listSlots', { from: info.startStr, to: info.endStr })
-              .then(slots => success(slots.map(slot => Object.assign({ canEdit: slot.editable }, slot))))
+              .then(slots => success(slots.map(slot =>
+                Object.assign({ canEdit: slot.editable, textColor: textColorFor(slot.color) }, slot))))
               .catch(err => {
                 $('error').textContent = err.message;
                 failure(err);

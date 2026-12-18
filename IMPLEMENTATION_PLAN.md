@@ -34,7 +34,7 @@ docs/index.html + FullCalendar   --fetch POST /exec-->  Code.js  --Advanced Cale
 ### Configuration (Script Properties, set by `setup()`)
 
 - `CALENDAR_ID`: ID of the `Rehearsal room` calendar. `setup()` creates the calendar if the property is empty.
-- `BANDS`: JSON list, e.g. `[{"id":"band-a","name":"Band A","color":"#1e88e5","token":"<random>"}]`.
+- `BAND_TOKENS`: JSON `{bandId: token}`. Band ids, names and colors are in `bands.json` in the repository; `npm run build` turns it into `src/Bands.js` (`BAND_LIST`), because Apps Script projects cannot hold plain JSON files. After adding a band, run `npm run deploy`, then `setup()` in the editor to create its token and print its link.
 - `ADMIN_TOKEN`: random token for the owner's link.
 
 Tokens are generated with `Utilities.getUuid()`. Rotating a leaked token means changing it in Script Properties and sending the band the new link.
@@ -65,6 +65,7 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 - Apps Script project: `Rehearsal room 338` (an existing empty project in the personal account), script ID in `.clasp.json`. Sources are in `src/`.
 - 2026-12-18: phases 1 and 2 code pushed (`setup()`, `doGet`, `listSlots`, read-only week view). `setup()` run, web app deployed. Page moved to GitHub Pages; Apps Script now serves only the API (`doGet` removed).
 - 2026-12-18: phase 3 code deployed (`whoami`, `createSlot`, `moveSlot`, `deleteSlot`; ownership, overlap and time checks under a script lock). Rejection paths tested with curl; booking with real band links still to be tested in a browser.
+- 2026-12-18: real bands in `bands.json` (Мечтатель, MyStory, Nimea). Default periods 11:00–14:00, 14:00–17:00, 17:00–20:00, 20:00–23:00: the week view shows one row per period, so a click books one period and drags move by whole periods. The server still accepts any times up to 12 hours. Deploy with `npm run deploy`.
 - Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases
@@ -88,10 +89,7 @@ User accounts, payments or rent split, a mobile app, approval workflows, change 
 
 ## Open questions
 
-- Band names and colors (about 5 bands).
 - Time zone of the room. Currently `Europe/Moscow`, taken from the account default; confirm.
-- Room opening hours, so the week view shows only the useful range.
-- Default slot length (for example 3 hours) for new bookings.
 
 ## Owner setup (one-time)
 

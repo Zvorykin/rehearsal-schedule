@@ -2,24 +2,22 @@
  * Rehearsal room schedule: Apps Script web app on top of one Google Calendar.
  * See IMPLEMENTATION_PLAN.md in the repository.
  *
+ * Bands (id, name, color) come from bands.json, pushed as BAND_LIST in Bands.js.
+ *
  * Script Properties (created by setup()):
  *   CALENDAR_ID  ID of the "Rehearsal room" calendar
- *   BANDS        JSON [{id, name, color, token}]
+ *   BAND_TOKENS  JSON {bandId: token}; the secret in each band's link
  *   ADMIN_TOKEN  token of the owner's edit-everything link
  */
 
 const CALENDAR_NAME = 'Rehearsal room';
+const PAGE_URL = 'https://zvorykin.github.io/rehearsal-schedule/';
+const UNTAGGED_COLOR = '#455a64';
 
-// Placeholders until the real band list is known; edit BANDS in Script Properties afterwards.
-const DEFAULT_BANDS = [
-  { id: 'band-a', name: 'Band A', color: '#1e88e5' },
-  { id: 'band-b', name: 'Band B', color: '#e53935' },
-  { id: 'band-c', name: 'Band C', color: '#43a047' },
-  { id: 'band-d', name: 'Band D', color: '#fb8c00' },
-  { id: 'band-e', name: 'Band E', color: '#8e24aa' },
-];
-
-/** Run once from the editor. Safe to run again: it only fills in what is missing. */
+/**
+ * Run from the editor after the first deployment and after adding a band to bands.json.
+ * Safe to run again: it only fills in what is missing, and prints every link.
+ */
 function setup() {
   const props = PropertiesService.getScriptProperties();
 
@@ -30,18 +28,20 @@ function setup() {
     });
     props.setProperty('CALENDAR_ID', calendar.id);
   }
-  if (!props.getProperty('BANDS')) {
-    const bands = DEFAULT_BANDS.map(band => Object.assign({ token: Utilities.getUuid() }, band));
-    props.setProperty('BANDS', JSON.stringify(bands));
-  }
+  const tokens = getBandTokens();
+  BAND_LIST.forEach(band => {
+    if (!tokens[band.id]) tokens[band.id] = Utilities.getUuid();
+  });
+  props.setProperty('BAND_TOKENS', JSON.stringify(tokens));
   if (!props.getProperty('ADMIN_TOKEN')) {
     props.setProperty('ADMIN_TOKEN', Utilities.getUuid());
   }
+  props.deleteProperty('BANDS'); // placeholder band list from the first version
 
   Logger.log('Calendar: %s', props.getProperty('CALENDAR_ID'));
-  Logger.log('Links: append these to the schedule page URL (GitHub Pages).');
-  Logger.log('  admin: ?band=%s', props.getProperty('ADMIN_TOKEN'));
-  getBands().forEach(band => Logger.log('  %s: ?band=%s', band.name, band.token));
+  Logger.log('Links (secret, one per band):');
+  Logger.log('  Admin: %s?band=%s', PAGE_URL, props.getProperty('ADMIN_TOKEN'));
+  getBands().forEach(band => Logger.log('  %s: %s?band=%s', band.name, PAGE_URL, band.token));
 }
 
 /**
@@ -141,7 +141,7 @@ function toSlot(event, caller, bands) {
     start: event.start.dateTime || event.start.date,
     end: event.end.dateTime || event.end.date,
     allDay,
-    color: band ? band.color : '#9e9e9e',
+    color: band ? band.color : UNTAGGED_COLOR,
     // All-day events (e.g. "room closed") are edited in Google Calendar only.
     editable: !allDay && canEdit(caller, bandId),
   };
@@ -226,7 +226,7 @@ function resolveCaller(token) {
   if (token === PropertiesService.getScriptProperties().getProperty('ADMIN_TOKEN')) {
     return { admin: true };
   }
-  const band = getBands().find(b => b.token === token);
+  const band = getBands().find(b => b.token && b.token === token);
   return band ? { bandId: band.id } : null;
 }
 
@@ -239,8 +239,14 @@ function bandOf(event) {
   return props ? props.band : undefined;
 }
 
+/** Bands from bands.json with their tokens; a band without a token has no edit link yet. */
 function getBands() {
-  return JSON.parse(PropertiesService.getScriptProperties().getProperty('BANDS') || '[]');
+  const tokens = getBandTokens();
+  return BAND_LIST.map(band => Object.assign({ token: tokens[band.id] }, band));
+}
+
+function getBandTokens() {
+  return JSON.parse(PropertiesService.getScriptProperties().getProperty('BAND_TOKENS') || '{}');
 }
 
 function getCalendarId() {
