@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <!-- Band links carry a secret token in the query string: never send it in Referer headers. -->
+    <meta name="referrer" content="no-referrer">
+    <title>Rehearsal room</title>
+    <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.22/index.global.min.js"></script>
+    <style>
+      body { margin: 0; padding: 12px; font-family: system-ui, sans-serif; }
+      #error { color: #b71c1c; margin-bottom: 8px; }
+      #error:empty { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="error" role="alert"></div>
+    <div id="calendar"></div>
+    <script>
+      // Apps Script web app deployment (src/Code.js, doPost). Redeploy to the same ID to keep this URL.
+      const API_URL = 'https://script.google.com/macros/s/AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz/exec';
+      const token = new URLSearchParams(location.search).get('band') || '';
+      const errorBox = document.getElementById('error');
+
+      // Plain-text body keeps this a "simple" CORS request (no preflight, which Apps Script cannot answer).
+      async function api(action, args) {
+        const res = await fetch(API_URL, {
+          method: 'POST',
+          body: JSON.stringify(Object.assign({ action, token }, args)),
+        });
+        const body = await res.json();
+        if (!body.ok) throw new Error(body.error);
+        return body.data;
+      }
+
+      const calendar = new FullCalendar.Calendar(document.getElementById('calendar'), {
+        initialView: 'timeGridWeek',
+        firstDay: 1,
+        height: 'auto',
+        nowIndicator: true,
+        scrollTime: '10:00:00',
+        slotLabelFormat: { hour: '2-digit', minute: '2-digit', hour12: false },
+        eventTimeFormat: { hour: '2-digit', minute: '2-digit', hour12: false },
+        headerToolbar: { left: 'prev,next today', center: 'title', right: 'timeGridWeek,dayGridMonth' },
+        events: (info, success, failure) => {
+          api('listSlots', { from: info.startStr, to: info.endStr })
+            .then(slots => {
+              errorBox.textContent = '';
+              success(slots.map(slot => Object.assign({}, slot, { editable: false })));
+            })
+            .catch(err => {
+              errorBox.textContent = err.message;
+              failure(err);
+            });
+        },
+      });
+      calendar.render();
+    </script>
+  </body>
+</html>

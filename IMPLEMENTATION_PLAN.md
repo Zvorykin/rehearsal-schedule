@@ -1,0 +1,105 @@
+# Rehearsal room schedule: implementation plan
+
+Written 2026-12-18. Background and the options we rejected are in [FINDINGS.md](FINDINGS.md).
+
+## Decision
+
+- **Backend:** one Google Calendar, `Rehearsal room`, owned by the **personal** Google account (not the work account).
+- **Frontend:** a Google Apps Script web app owned by the same personal account. It shows a week view, and each band can create, move and delete only its own slots.
+- **Development:** code lives in this folder and is pushed to Apps Script with `clasp`. Claude edits and pushes; the owner authorizes and deploys in the browser where Google requires a human.
+
+Trade-off of using the personal account instead of a dedicated room account: the calendar and the script are tied to that person. If they leave the room or lose the account, the schedule goes with it. Consumer accounts cannot transfer calendar ownership, so moving later means recreating the calendar and the script under the new owner. The script makes this cheap (no data except calendar events), so this is acceptable for now.
+
+## Architecture
+
+```
+Browser (band's secret link)                  Apps Script (runs as owner)            Google Calendar
+index.html + FullCalendar (CDN)  --fetch POST /exec-->  Code.gs  --Advanced Calendar service-->  "Rehearsal room"
+```
+
+- Deployment: **Execute as: Me**, **Who has access: Anyone**. Visitors need no Google account and no calendar rights. The script makes every change as the owner.
+- Identity: one secret link per band, `.../exec?band=<token>`. A link without a valid token opens the view read-only. An admin token can edit every band's slots.
+- Every write goes through the server, which checks the band token, ownership and overlaps. The browser is never trusted.
+
+### Files
+
+| File | Purpose |
+|---|---|
+| `appsscript.json` | Manifest: time zone, Advanced Calendar service, OAuth scopes, web app settings |
+| `Code.gs` | `doGet`, the API functions called from the page, the rule checks, `setup()` |
+| `index.html` | Page: FullCalendar week view, band colors, create/move/delete dialogs |
+| `.clasp.json` | Script ID for `clasp` (safe to commit) |
+
+### Configuration (Script Properties, set by `setup()`)
+
+- `CALENDAR_ID`: ID of the `Rehearsal room` calendar. `setup()` creates the calendar if the property is empty.
+- `BANDS`: JSON list, e.g. `[{"id":"band-a","name":"Band A","color":"#1e88e5","token":"<random>"}]`.
+- `ADMIN_TOKEN`: random token for the owner's link.
+
+Tokens are generated with `Utilities.getUuid()`. Rotating a leaked token means changing it in Script Properties and sending the band the new link.
+
+### Data model
+
+- One calendar event (or recurring series) per slot.
+- Band tag: private extended property `band=<id>` on the event. The summary is `<Band name>`, and the color comes from `BANDS`, so the calendar also reads well in ordinary calendar apps.
+- Calendar access goes through the Advanced Calendar service (Calendar API v3), not `CalendarApp`, because the API handles single occurrences of a recurring series correctly (`instances`, patch by instance ID) and supports extended properties.
+
+### Server API (JSON over `fetch` POST to `/exec`, handled by `doPost`)
+
+The page does not use `google.script.run`: it fails when the browser is signed in to several Google accounts (confirmed 2026-12-18). A cross-origin `fetch` carries no Google cookies, so it always runs as the owner. The body is plain text (`{"action": ..., "token": ..., ...}`), which keeps the request free of a CORS preflight that Apps Script cannot answer.
+
+| Function | Rule |
+|---|---|
+| `listSlots(token, from, to)` | Anyone. Returns expanded occurrences (`singleEvents=true`) with band, color and `editable` for the caller |
+| `createSlot(token, {start, end, weeklyUntil?})` | Valid band token. Rejects overlaps with any existing occurrence |
+| `moveSlot(token, eventId, start, end, scope)` | Owner band or admin. `scope` is `this` (one occurrence) or `series`. Rejects overlaps |
+| `deleteSlot(token, eventId, scope)` | Owner band or admin. Same `scope` |
+
+- Overlap check and write run inside `LockService.getScriptLock()`, so two bands cannot book the same time at once.
+- Recurring slots: weekly only, with an end date at most 6 months ahead. A finite window lets the server check every occurrence for overlaps. Bands extend the series when the end date gets close.
+- Errors return a plain message that the page shows to the user (for example "Overlaps with Band B, Tue 19:00–22:00").
+
+## Status
+
+- Apps Script project: `Rehearsal room 338` (an existing empty project in the personal account), script ID in `.clasp.json`. Sources are in `src/`.
+- 2026-12-18: phases 1 and 2 code pushed (`setup()`, `doGet`, `listSlots`, read-only week view). `setup()` run, web app deployed.
+- Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the URL and band links stay the same.
+
+## Phases
+
+Each phase ends with a deployed version that works.
+
+1. **Skeleton.** `clasp create`, manifest, `setup()` creates the calendar and band config, `doGet` serves a page. Owner runs `setup()` once in the editor to grant permissions.
+   - Done when: the calendar exists in the owner's Google Calendar and the web app URL opens.
+2. **Read-only view.** `listSlots`, FullCalendar week view with band colors, previous and next week navigation.
+   - Done when: events added by hand in Google Calendar appear in the web app.
+3. **Edit single slots.** Token links, `createSlot`, `moveSlot` (drag and drop), `deleteSlot`, ownership and overlap checks.
+   - Done when: band A can create, move and delete its own slot; band A cannot move band B's slot; an overlapping booking is rejected with a message.
+4. **Recurring slots.** Weekly series with end date; move or delete "this occurrence" or "whole series".
+   - Done when: a weekly series shows in Google Calendar as one series; moving one occurrence leaves the rest unchanged.
+5. **Roll out.** Final deployment, one link per band, short instructions for the bands, optional read-only subscription to the calendar in their own calendar apps.
+6. **Optional: notifications.** On every successful write, post a message to a Telegram group (bot token in Script Properties). Done in the server write path, so no calendar-diffing trigger is needed.
+
+## Non-goals
+
+User accounts, payments or rent split, a mobile app, approval workflows, change history beyond Google Calendar's own.
+
+## Open questions
+
+- Band names and colors (about 5 bands).
+- Time zone of the room. Currently `Europe/Moscow`, taken from the account default; confirm.
+- Room opening hours, so the week view shows only the useful range.
+- Default slot length (for example 3 hours) for new bookings.
+
+## Owner setup (one-time)
+
+1. Sign in to the personal account in the browser.
+2. Turn on the Apps Script API for that account: <https://script.google.com/home/usersettings> → **Google Apps Script API** → **On**. Without this, `clasp` fails with "User has not enabled the Apps Script API".
+3. In this folder, run `npx clasp login` and choose the personal account in the browser window. `clasp` saves a refresh token in `~/.clasprc.json`. That file gives access to the account's Apps Script projects: never commit or share it. Run `npx clasp logout` to revoke it locally.
+4. After Claude pushes phase 1: open the project in the Apps Script editor (`npx clasp open-script`), run `setup()` once, and accept the permission prompt. The "Google hasn't verified this app" warning is expected: choose **Advanced** → **Go to Rehearsal room (unsafe)**. This is your own script.
+5. Deploy: **Deploy** → **New deployment** → **Web app**, Execute as **Me**, access **Anyone**. Later deployments can be done by Claude with `clasp`.
+
+## Risks to verify early
+
+- Moving one occurrence of a series through the Advanced Calendar service: confirm in phase 4 that it creates an exception and does not touch the rest of the series.
+- Server latency (0.5–2 s per call): FullCalendar must show a pending state and roll back a drag if the server rejects it.
