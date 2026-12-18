@@ -16,8 +16,12 @@
       #status { color: #555; }
       #legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; font-size: 14px; }
       #legend span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; background: var(--color); }
-      #error, #slot-error { color: #b71c1c; margin: 0 0 8px; }
-      #error:empty, #slot-error:empty { display: none; }
+      #error, #slot-error, #band-error { color: #b71c1c; margin: 0 0 8px; }
+      #error:empty, #slot-error:empty, #band-error:empty { display: none; }
+      /* Wider first column with the "Добавить" label centered (FullCalendar caps it at 60px). */
+      .fc .fc-timegrid-axis-cushion { max-width: none; }
+      .fc .fc-timegrid-axis-cushion, .fc .fc-timegrid-slot-label-cushion { padding: 0 12px; }
+      .fc .fc-timegrid-axis-frame { justify-content: center; }
       .fc .fc-timegrid-slot { height: 4em; }
       dialog { border: 1px solid #ccc; border-radius: 8px; padding: 16px; min-width: 260px; }
       dialog h2 { margin: 0 0 12px; font-size: 18px; }
@@ -29,6 +33,8 @@
       #links-list { list-style: none; padding: 0; margin: 0; }
       #links-list li { display: grid; grid-template-columns: 9em 1fr auto; gap: 8px; align-items: center; margin-bottom: 8px; }
       #links-list input { min-width: 0; }
+      #band-form { border-top: 1px solid #ddd; margin-top: 12px; padding-top: 12px; }
+      #band-form h3 { margin: 0 0 8px; font-size: 16px; }
       .hint { color: #555; margin: 0 0 12px; max-width: 32em; }
       /* Big "+" in each all-day cell from today on: a click there opens the booking dialog. */
       body.can-book .fc-timegrid .fc-daygrid-day:not(.fc-day-past) .fc-daygrid-day-frame { position: relative; cursor: pointer; }
@@ -75,6 +81,13 @@
       <h2 id="links-title">Ссылки</h2>
       <p class="hint">Ссылка группы работает как пароль: по ней можно менять брони группы. Отправляйте её только участникам группы.</p>
       <ul id="links-list"></ul>
+      <form id="band-form">
+        <h3>Новая группа</h3>
+        <label>Название <input id="band-name" maxlength="40" required></label>
+        <label>Цвет <input type="color" id="band-color" value="#43a047"></label>
+        <p id="band-error" role="alert"></p>
+        <div class="buttons"><button type="submit" id="band-add">Добавить группу</button></div>
+      </form>
       <div class="buttons"><button type="button" id="links-close">Закрыть</button></div>
     </dialog>
 
@@ -122,13 +135,16 @@
 
         $('who').textContent = me ? 'Бронирование: ' + me.name : 'Только просмотр. Чтобы бронировать, откройте ссылку своей группы.';
         document.body.classList.toggle('can-book', !!me);
-        $('legend').replaceChildren(...bands.map(band => {
-          const item = document.createElement('span');
-          item.textContent = band.name;
-          item.style.setProperty('--color', band.color);
-          return item;
-        }));
-        $('slot-band').replaceChildren(...bands.map(band => new Option(band.name, band.id)));
+        function renderBands(list) {
+          $('legend').replaceChildren(...list.map(band => {
+            const item = document.createElement('span');
+            item.textContent = band.name;
+            item.style.setProperty('--color', band.color);
+            return item;
+          }));
+          $('slot-band').replaceChildren(...list.map(band => new Option(band.name, band.id)));
+        }
+        renderBands(bands);
         for (const id of ['slot-start', 'slot-end']) {
           $(id).min = PERIODS.first;
           $(id).max = PERIODS.last;
@@ -138,38 +154,59 @@
           $('links-open').hidden = false;
           $('links-open').addEventListener('click', openLinks);
           $('links-close').addEventListener('click', () => $('links-dialog').close());
+          $('band-form').addEventListener('submit', addBand);
         }
 
         async function openLinks() {
           $('links-open').disabled = true;
           try {
-            const items = await api('links');
-            $('links-list').replaceChildren(...items.map(item => {
-              const row = document.createElement('li');
-              const name = document.createElement('span');
-              name.textContent = item.name;
-              const url = document.createElement('input');
-              url.readOnly = true;
-              url.value = item.url;
-              url.setAttribute('aria-label', 'Ссылка: ' + item.name);
-              url.addEventListener('focus', () => url.select());
-              const copy = document.createElement('button');
-              copy.type = 'button';
-              copy.textContent = 'Копировать';
-              copy.addEventListener('click', async () => {
-                await navigator.clipboard.writeText(item.url);
-                copy.textContent = 'Скопировано';
-                setTimeout(() => { copy.textContent = 'Копировать'; }, 1500);
-              });
-              row.append(name, url, copy);
-              return row;
-            }));
+            await loadLinks();
+            $('band-error').textContent = '';
             $('links-dialog').showModal();
           } catch (err) {
             $('error').textContent = err.message;
           } finally {
             $('links-open').disabled = false;
           }
+        }
+
+        async function addBand(e) {
+          e.preventDefault();
+          $('band-add').disabled = true;
+          $('band-error').textContent = '';
+          try {
+            renderBands(await api('addBand', { name: $('band-name').value, color: $('band-color').value }));
+            await loadLinks();
+            $('band-name').value = '';
+          } catch (err) {
+            $('band-error').textContent = err.message;
+          } finally {
+            $('band-add').disabled = false;
+          }
+        }
+
+        async function loadLinks() {
+          const items = await api('links');
+          $('links-list').replaceChildren(...items.map(item => {
+            const row = document.createElement('li');
+            const name = document.createElement('span');
+            name.textContent = item.name;
+            const url = document.createElement('input');
+            url.readOnly = true;
+            url.value = item.url;
+            url.setAttribute('aria-label', 'Ссылка: ' + item.name);
+            url.addEventListener('focus', () => url.select());
+            const copy = document.createElement('button');
+            copy.type = 'button';
+            copy.textContent = 'Копировать';
+            copy.addEventListener('click', async () => {
+              await navigator.clipboard.writeText(item.url);
+              copy.textContent = 'Скопировано';
+              setTimeout(() => { copy.textContent = 'Копировать'; }, 1500);
+            });
+            row.append(name, url, copy);
+            return row;
+          }));
         }
 
         // The slot being edited in the dialog, or null for a new booking.
@@ -258,6 +295,12 @@
           locale: 'ru',
           firstDay: 1,
           allDayContent: me ? 'Добавить' : 'Весь день',
+          views: {
+            // Week view headers: weekday and day of month only ("пн 14").
+            timeGridWeek: {
+              dayHeaderContent: arg => arg.date.toLocaleDateString('ru', { weekday: 'short' }) + ' ' + arg.date.getDate(),
+            },
+          },
           height: 'auto',
           nowIndicator: true,
           slotMinTime: PERIODS.first,

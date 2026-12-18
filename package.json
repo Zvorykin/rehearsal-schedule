@@ -3,8 +3,7 @@
   "version": "1.0.0",
   "description": "Shared rehearsal room schedule: Google Calendar + Apps Script API + static week view",
   "scripts": {
-    "build": "node scripts/build-bands.js",
-    "push": "npm run build && clasp push --force",
+    "push": "clasp push --force",
     "deploy": "npm run push && clasp redeploy AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz"
   },
   "type": "commonjs",

@@ -2,22 +2,18 @@
  * Rehearsal room schedule: Apps Script web app on top of one Google Calendar.
  * See IMPLEMENTATION_PLAN.md in the repository.
  *
- * Bands (id, name, color) come from bands.json, pushed as BAND_LIST in Bands.js.
- *
- * Script Properties (created by setup()):
- *   CALENDAR_ID  ID of the "Rehearsal room" calendar
- *   BAND_TOKENS  JSON {bandId: token}; the secret in each band's link
- *   ADMIN_TOKEN  token of the owner's edit-everything link
+ * Script Properties:
+ *   CALENDAR_ID  ID of the "Rehearsal room" calendar (created by setup())
+ *   ADMIN_TOKEN  token of the owner's edit-everything link (created by setup())
+ *   BAND_LIST    JSON [{id, name, color, token}]; the admin adds bands from the page
+ *                ("Ссылки" dialog). The token is the secret in the band's link.
  */
 
 const CALENDAR_NAME = 'Rehearsal room';
 const PAGE_URL = 'https://zvorykin.github.io/rehearsal-schedule/';
 const UNTAGGED_COLOR = '#455a64';
 
-/**
- * Run from the editor after the first deployment and after adding a band to bands.json.
- * Safe to run again: it only fills in what is missing, and prints every link.
- */
+/** Run once from the editor. Safe to run again: it only fills in what is missing, and prints every link. */
 function setup() {
   const props = PropertiesService.getScriptProperties();
 
@@ -28,15 +24,9 @@ function setup() {
     });
     props.setProperty('CALENDAR_ID', calendar.id);
   }
-  const tokens = getBandTokens();
-  BAND_LIST.forEach(band => {
-    if (!tokens[band.id]) tokens[band.id] = Utilities.getUuid();
-  });
-  props.setProperty('BAND_TOKENS', JSON.stringify(tokens));
   if (!props.getProperty('ADMIN_TOKEN')) {
     props.setProperty('ADMIN_TOKEN', Utilities.getUuid());
   }
-  props.deleteProperty('BANDS'); // placeholder band list from the first version
 
   Logger.log('Calendar: %s', props.getProperty('CALENDAR_ID'));
   Logger.log('Links (secret, one per band):');
@@ -52,10 +42,11 @@ function setup() {
  * Request body: {"action": "<name>", ...arguments}. Response: {"ok": true, "data": ...}
  * or {"ok": false, "error": "<message>"}.
  */
-const API = { whoami, links, listSlots, createSlot, moveSlot, deleteSlot };
+const API = { whoami, links, addBand, listSlots, createSlot, moveSlot, deleteSlot };
 
 const MAX_SLOT_HOURS = 12;
 const MAX_REPEAT_DAYS = 366;
+const MAX_BAND_NAME = 40;
 
 function doPost(e) {
   let response;
@@ -84,11 +75,35 @@ function whoami({ token }) {
 
 /** Admin only: the secret link of every band, and the view-only link. */
 function links({ token }) {
-  const caller = requireCaller(token);
-  if (!caller.admin) throw new Error('Ссылки доступны только администратору.');
-  return [{ name: 'Только просмотр', url: PAGE_URL }].concat(getBands()
-    .filter(band => band.token)
-    .map(band => ({ name: band.name, url: PAGE_URL + '?band=' + encodeURIComponent(band.token) })));
+  requireAdmin(token);
+  return [{ name: 'Только просмотр', url: PAGE_URL }].concat(getBands().map(band => ({
+    name: band.name,
+    url: PAGE_URL + '?band=' + encodeURIComponent(band.token),
+  })));
+}
+
+/** Admin only: adds a band with a new secret link. Returns the updated band list (without tokens). */
+function addBand({ token, name, color }) {
+  requireAdmin(token);
+  const cleanName = typeof name === 'string' ? name.trim() : '';
+  if (!cleanName || cleanName.length > MAX_BAND_NAME) {
+    throw new Error('Название группы: от 1 до ' + MAX_BAND_NAME + ' символов.');
+  }
+  if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) throw new Error('Неверный цвет.');
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) throw new Error('Сервер занят. Попробуйте ещё раз.');
+  try {
+    const bands = getBands();
+    if (bands.some(band => band.name.toLowerCase() === cleanName.toLowerCase())) {
+      throw new Error('Группа «' + cleanName + '» уже есть.');
+    }
+    bands.push({ id: Utilities.getUuid().slice(0, 8), name: cleanName, color, token: Utilities.getUuid() });
+    PropertiesService.getScriptProperties().setProperty('BAND_LIST', JSON.stringify(bands));
+    return bands.map(({ id, name, color }) => ({ id, name, color }));
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /**
@@ -273,6 +288,12 @@ function parseRange(start, end, caller) {
   return range;
 }
 
+function requireAdmin(token) {
+  const caller = requireCaller(token);
+  if (!caller.admin) throw new Error('Это доступно только администратору.');
+  return caller;
+}
+
 function requireCaller(token) {
   const caller = resolveCaller(token);
   if (!caller) throw new Error('По этой ссылке можно только смотреть расписание.');
@@ -285,7 +306,7 @@ function resolveCaller(token) {
   if (token === PropertiesService.getScriptProperties().getProperty('ADMIN_TOKEN')) {
     return { admin: true };
   }
-  const band = getBands().find(b => b.token && b.token === token);
+  const band = getBands().find(b => b.token === token);
   return band ? { bandId: band.id } : null;
 }
 
@@ -298,14 +319,8 @@ function bandOf(event) {
   return props ? props.band : undefined;
 }
 
-/** Bands from bands.json with their tokens; a band without a token has no edit link yet. */
 function getBands() {
-  const tokens = getBandTokens();
-  return BAND_LIST.map(band => Object.assign({ token: tokens[band.id] }, band));
-}
-
-function getBandTokens() {
-  return JSON.parse(PropertiesService.getScriptProperties().getProperty('BAND_TOKENS') || '{}');
+  return JSON.parse(PropertiesService.getScriptProperties().getProperty('BAND_LIST') || '[]');
 }
 
 function getCalendarId() {

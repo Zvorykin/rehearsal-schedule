@@ -34,7 +34,7 @@ docs/index.html + FullCalendar   --fetch POST /exec-->  Code.js  --Advanced Cale
 ### Configuration (Script Properties, set by `setup()`)
 
 - `CALENDAR_ID`: ID of the `Rehearsal room` calendar. `setup()` creates the calendar if the property is empty.
-- `BAND_TOKENS`: JSON `{bandId: token}`. Band ids, names and colors are in `bands.json` in the repository; `npm run build` turns it into `src/Bands.js` (`BAND_LIST`), because Apps Script projects cannot hold plain JSON files. After adding a band, run `npm run deploy`, then `setup()` in the editor to create its token and print its link.
+- `BAND_LIST`: JSON `[{id, name, color, token}]`. The admin adds bands from the page ("Ссылки" dialog → "Новая группа"); the new band's link appears in the same dialog. (Until 2026-12-18 bands were in `bands.json`; migrated with their tokens.)
 - `ADMIN_TOKEN`: random token for the owner's link.
 
 Tokens are generated with `Utilities.getUuid()`. Rotating a leaked token means changing it in Script Properties and sending the band the new link.
@@ -67,6 +67,7 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 - 2026-12-18: real bands in `bands.json` (Мечтатель, MyStory, Nimea). Default periods 11:00–14:00, 14:00–17:00, 17:00–20:00, 20:00–23:00: the week view shows one row per period, so a click books one period and drags move by whole periods. The server still accepts any times up to 12 hours. Deploy with `npm run deploy`.
 - 2026-12-18: time zone `Europe/Moscow` confirmed. Overlap blocking removed. Clicking a period or a slot opens a dialog with date and exact start and end times (5-minute steps, 11:00–23:00); the dialog also deletes. Dragging moves a slot by whole periods; resizing is done in the dialog. Creating a slot with a real band link works (a Nimea booking exists).
 - 2026-12-18: phase 4 code deployed. New slots can repeat weekly until a chosen date (default 12 weeks, at most 366 days). For an occurrence of a series, the dialog offers "Only this date" or "This and following dates": the latter ends the old series before that date (`UNTIL`) and starts a new series at the new time with its own end date, so past occurrences keep their history. Dragging moves only that occurrence. Still to be tested in a browser with a band link.
+- 2026-12-18: Russian interface; "Добавить" all-day row with a "+" per day; admin "Ссылки" dialog with every band link and an add-band form. Bands moved from `bands.json` to the `BAND_LIST` script property so the admin can add them from the page; existing tokens kept. Week view headers show weekday and day only.
 - Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases
