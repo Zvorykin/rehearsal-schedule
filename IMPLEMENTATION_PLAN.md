@@ -20,7 +20,7 @@ docs/index.html + FullCalendar   --fetch POST /exec-->  Code.js  --Advanced Cale
 
 - Deployment: **Execute as: Me**, **Who has access: Anyone**. Visitors need no Google account and no calendar rights. The script makes every change as the owner.
 - Identity: one secret link per band, `https://zvorykin.github.io/rehearsal-schedule/?band=<token>`. The page sets `referrer` to `no-referrer`, so the token does not leak to other sites. A link without a valid token opens the view read-only. An admin token can edit every band's slots.
-- Every write goes through the server, which checks the band token, ownership and overlaps. The browser is never trusted.
+- Every write goes through the server, which checks the band token and ownership. Overlaps between bands are allowed (decided 2026-12-18): changeovers and shared sessions happen, so the page shows overlapping slots side by side. The browser is never trusted.
 
 ### Files
 
@@ -52,13 +52,12 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 | Function | Rule |
 |---|---|
 | `listSlots(token, from, to)` | Anyone. Returns expanded occurrences (`singleEvents=true`) with band, color and `editable` for the caller |
-| `createSlot(token, {start, end, weeklyUntil?})` | Valid band token. Rejects overlaps with any existing occurrence |
-| `moveSlot(token, eventId, start, end, scope)` | Owner band or admin. `scope` is `this` (one occurrence) or `series`. Rejects overlaps |
+| `createSlot(token, {start, end, weeklyUntil?})` | Valid band token |
+| `moveSlot(token, eventId, start, end, scope)` | Owner band or admin. `scope` is `this` (one occurrence) or `series` |
 | `deleteSlot(token, eventId, scope)` | Owner band or admin. Same `scope` |
 
-- Overlap check and write run inside `LockService.getScriptLock()`, so two bands cannot book the same time at once.
-- Recurring slots: weekly only, with an end date at most 6 months ahead. A finite window lets the server check every occurrence for overlaps. Bands extend the series when the end date gets close.
-- Errors return a plain message that the page shows to the user (for example "Overlaps with Band B, Tue 19:00–22:00").
+- Recurring slots: weekly only, with an end date at most 6 months ahead. Bands extend the series when the end date gets close.
+- Errors return a plain message that the page shows to the user (for example "You can change only your own band's slots.").
 
 ## Status
 
@@ -66,6 +65,7 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 - 2026-12-18: phases 1 and 2 code pushed (`setup()`, `doGet`, `listSlots`, read-only week view). `setup()` run, web app deployed. Page moved to GitHub Pages; Apps Script now serves only the API (`doGet` removed).
 - 2026-12-18: phase 3 code deployed (`whoami`, `createSlot`, `moveSlot`, `deleteSlot`; ownership, overlap and time checks under a script lock). Rejection paths tested with curl; booking with real band links still to be tested in a browser.
 - 2026-12-18: real bands in `bands.json` (Мечтатель, MyStory, Nimea). Default periods 11:00–14:00, 14:00–17:00, 17:00–20:00, 20:00–23:00: the week view shows one row per period, so a click books one period and drags move by whole periods. The server still accepts any times up to 12 hours. Deploy with `npm run deploy`.
+- 2026-12-18: time zone `Europe/Moscow` confirmed. Overlap blocking removed. Clicking a period or a slot opens a dialog with date and exact start and end times (5-minute steps, 11:00–23:00); the dialog also deletes. Dragging moves a slot by whole periods; resizing is done in the dialog. Creating a slot with a real band link works (a Nimea booking exists).
 - Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases
@@ -76,8 +76,8 @@ Each phase ends with a deployed version that works.
    - Done when: the calendar exists in the owner's Google Calendar and the web app URL opens.
 2. **Read-only view.** `listSlots`, FullCalendar week view with band colors, previous and next week navigation.
    - Done when: events added by hand in Google Calendar appear in the web app.
-3. **Edit single slots.** Token links, `createSlot`, `moveSlot` (drag and drop), `deleteSlot`, ownership and overlap checks.
-   - Done when: band A can create, move and delete its own slot; band A cannot move band B's slot; an overlapping booking is rejected with a message.
+3. **Edit single slots.** Token links, `createSlot`, `moveSlot` (drag and drop), `deleteSlot`, ownership checks.
+   - Done when: band A can create, move and delete its own slot; band A cannot move band B's slot.
 4. **Recurring slots.** Weekly series with end date; move or delete "this occurrence" or "whole series".
    - Done when: a weekly series shows in Google Calendar as one series; moving one occurrence leaves the rest unchanged.
 5. **Roll out.** Final deployment, one link per band, short instructions for the bands, optional read-only subscription to the calendar in their own calendar apps.
@@ -86,10 +86,6 @@ Each phase ends with a deployed version that works.
 ## Non-goals
 
 User accounts, payments or rent split, a mobile app, approval workflows, change history beyond Google Calendar's own.
-
-## Open questions
-
-- Time zone of the room. Currently `Europe/Moscow`, taken from the account default; confirm.
 
 ## Owner setup (one-time)
 

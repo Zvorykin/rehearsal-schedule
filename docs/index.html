@@ -9,25 +9,47 @@
     <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.22/index.global.min.js"></script>
     <style>
       body { margin: 0; padding: 12px; font-family: system-ui, sans-serif; }
+      [hidden] { display: none !important; }
       header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 8px; }
       #who { font-weight: 600; }
       #status { color: #555; }
       #legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; font-size: 14px; }
       #legend span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; background: var(--color); }
-      #error { color: #b71c1c; margin-bottom: 8px; }
-      #error:empty { display: none; }
+      #error, #slot-error { color: #b71c1c; margin: 0 0 8px; }
+      #error:empty, #slot-error:empty { display: none; }
       .fc .fc-timegrid-slot { height: 4em; }
+      dialog { border: 1px solid #ccc; border-radius: 8px; padding: 16px; min-width: 260px; }
+      dialog h2 { margin: 0 0 12px; font-size: 18px; }
+      dialog label { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+      dialog .buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+      #slot-delete { margin-right: auto; color: #b71c1c; }
     </style>
   </head>
   <body>
     <header>
       <span id="who"></span>
-      <label id="band-pick" hidden>Book for <select id="band-select"></select></label>
       <span id="status" aria-live="polite"></span>
     </header>
     <div id="legend"></div>
     <div id="error" role="alert"></div>
     <div id="calendar"></div>
+
+    <dialog id="slot-dialog" aria-labelledby="slot-title">
+      <form id="slot-form">
+        <h2 id="slot-title"></h2>
+        <label id="slot-band-row">Band <select id="slot-band"></select></label>
+        <label>Date <input type="date" id="slot-date" required></label>
+        <label>From <input type="time" id="slot-start" step="300" required></label>
+        <label>To <input type="time" id="slot-end" step="300" required></label>
+        <p id="slot-error" role="alert"></p>
+        <div class="buttons">
+          <button type="button" id="slot-delete">Delete</button>
+          <button type="button" id="slot-cancel">Cancel</button>
+          <button type="submit" id="slot-save">Save</button>
+        </div>
+      </form>
+    </dialog>
+
     <script>
       // Apps Script web app deployment (src/Code.js, doPost). Redeploy to the same ID to keep this URL.
       const API_URL = 'https://script.google.com/macros/s/AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz/exec';
@@ -45,24 +67,11 @@
         return body.data;
       }
 
-      // Runs one change; shows progress and the server's error message. Returns false on failure.
-      async function change(action, args) {
-        $('status').textContent = 'Saving…';
-        $('error').textContent = '';
-        try {
-          await api(action, args);
-          return true;
-        } catch (err) {
-          $('error').textContent = err.message;
-          return false;
-        } finally {
-          $('status').textContent = '';
-        }
-      }
-
       // Default booking periods: 11:00–14:00, 14:00–17:00, 17:00–20:00, 20:00–23:00.
-      // One grid row per period, so a click books exactly one period and drags move by whole periods.
-      const PERIODS = { first: '11:00:00', last: '23:00:00', length: '03:00:00', hours: 3 };
+      // One grid row per period: a click opens the booking dialog with that period filled in,
+      // and the exact times can be changed there. Dragging a slot moves it by whole periods.
+      const PERIODS = { first: '11:00', last: '23:00', hours: 3 };
+      const HOUR = 3600000;
 
       // Dark text on light band colors (e.g. silver), white text otherwise.
       function textColorFor(hex) {
@@ -71,10 +80,8 @@
       }
 
       const pad = n => String(n).padStart(2, '0');
-
-      const timeFormat = { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false };
-      const describe = (start, end) =>
-        start.toLocaleString(undefined, timeFormat) + '–' + end.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+      const dateValue = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+      const timeValue = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
 
       async function main() {
         const { me, bands } = await api('whoami');
@@ -86,10 +93,60 @@
           item.style.setProperty('--color', band.color);
           return item;
         }));
-        if (me && me.admin) {
-          $('band-select').replaceChildren(...bands.map(band => new Option(band.name, band.id)));
-          $('band-pick').hidden = false;
+        $('slot-band').replaceChildren(...bands.map(band => new Option(band.name, band.id)));
+        for (const id of ['slot-start', 'slot-end']) {
+          $(id).min = PERIODS.first;
+          $(id).max = PERIODS.last;
         }
+
+        // The slot being edited in the dialog, or null for a new booking.
+        let editing = null;
+
+        function openDialog(event, start, end) {
+          editing = event;
+          $('slot-title').textContent = event ? event.title : 'New booking' + (me.admin ? '' : ': ' + me.name);
+          $('slot-band-row').hidden = !!event || !me.admin;
+          $('slot-delete').hidden = !event;
+          $('slot-date').value = dateValue(start);
+          $('slot-start').value = timeValue(start);
+          $('slot-end').value = timeValue(end);
+          $('slot-error').textContent = '';
+          $('slot-dialog').showModal();
+        }
+
+        // Runs one dialog action; keeps the dialog open with the server's message on failure.
+        async function submit(action, args) {
+          const buttons = $('slot-form').querySelectorAll('button');
+          buttons.forEach(button => { button.disabled = true; });
+          $('slot-error').textContent = '';
+          try {
+            await api(action, args);
+            $('slot-dialog').close();
+            calendar.refetchEvents();
+          } catch (err) {
+            $('slot-error').textContent = err.message;
+          } finally {
+            buttons.forEach(button => { button.disabled = false; });
+          }
+        }
+
+        $('slot-form').addEventListener('submit', e => {
+          e.preventDefault();
+          const date = $('slot-date').value;
+          const start = new Date(date + 'T' + $('slot-start').value);
+          const end = new Date(date + 'T' + $('slot-end').value);
+          if (end <= start) {
+            $('slot-error').textContent = 'The end time must be after the start time.';
+            return;
+          }
+          const times = { start: start.toISOString(), end: end.toISOString() };
+          if (editing) submit('moveSlot', Object.assign({ eventId: editing.id }, times));
+          else submit('createSlot', Object.assign({ bandId: me.admin ? $('slot-band').value : me.bandId }, times));
+        });
+        $('slot-delete').addEventListener('click', () => {
+          if (confirm('Delete this booking?')) submit('deleteSlot', { eventId: editing.id });
+        });
+        $('slot-cancel').addEventListener('click', () => $('slot-dialog').close());
 
         const calendar = new FullCalendar.Calendar($('calendar'), {
           initialView: 'timeGridWeek',
@@ -98,53 +155,60 @@
           nowIndicator: true,
           slotMinTime: PERIODS.first,
           slotMaxTime: PERIODS.last,
-          slotDuration: PERIODS.length,
+          slotDuration: { hours: PERIODS.hours },
           slotLabelContent: arg => {
             const hour = arg.date.getHours();
             return pad(hour) + ':00–' + pad(hour + PERIODS.hours) + ':00';
           },
           eventTimeFormat: { hour: '2-digit', minute: '2-digit', hour12: false },
           headerToolbar: { left: 'prev,next today', center: 'title', right: 'timeGridWeek,dayGridMonth' },
-          selectable: !!me,
-          selectMirror: true,
-          selectOverlap: false,
-          eventOverlap: false,
-          selectLongPressDelay: 300,
+          slotEventOverlap: false, // bands may overlap: show overlapping slots side by side
           eventLongPressDelay: 300,
-          selectAllow: info => !info.allDay,
           eventAllow: info => !info.allDay,
 
           events: (info, success, failure) => {
             api('listSlots', { from: info.startStr, to: info.endStr })
-              .then(slots => success(slots.map(slot =>
-                Object.assign({ canEdit: slot.editable, textColor: textColorFor(slot.color) }, slot))))
+              .then(slots => success(slots.map(slot => ({
+                id: slot.id,
+                title: slot.title,
+                start: slot.start,
+                end: slot.end,
+                allDay: slot.allDay,
+                color: slot.color,
+                textColor: textColorFor(slot.color),
+                startEditable: slot.editable,
+                durationEditable: false, // exact length is set in the dialog
+                canEdit: slot.editable,
+              }))))
               .catch(err => {
                 $('error').textContent = err.message;
                 failure(err);
               });
           },
 
-          select: async info => {
-            calendar.unselect();
-            const bandId = me.admin ? $('band-select').value : me.bandId;
-            const bandName = bands.find(band => band.id === bandId).name;
-            if (!confirm('Book ' + describe(info.start, info.end) + ' for ' + bandName + '?')) return;
-            if (await change('createSlot', { start: info.start.toISOString(), end: info.end.toISOString(), bandId })) {
-              calendar.refetchEvents();
+          dateClick: info => {
+            if (!me) return;
+            const start = new Date(info.date);
+            if (info.allDay) start.setHours(Number(PERIODS.first.slice(0, 2)), 0, 0, 0);
+            openDialog(null, start, new Date(start.getTime() + PERIODS.hours * HOUR));
+          },
+
+          eventClick: info => {
+            if (info.event.extendedProps.canEdit) openDialog(info.event, info.event.start, info.event.end);
+          },
+
+          eventDrop: async info => {
+            const { event } = info;
+            $('status').textContent = 'Saving…';
+            $('error').textContent = '';
+            try {
+              await api('moveSlot', { eventId: event.id, start: event.start.toISOString(), end: event.end.toISOString() });
+            } catch (err) {
+              $('error').textContent = err.message;
+              info.revert();
+            } finally {
+              $('status').textContent = '';
             }
-          },
-
-          eventChange: async info => {
-            const { event } = info;
-            const ok = await change('moveSlot', { eventId: event.id, start: event.start.toISOString(), end: event.end.toISOString() });
-            if (!ok) info.revert();
-          },
-
-          eventClick: async info => {
-            const { event } = info;
-            if (!event.extendedProps.canEdit) return;
-            if (!confirm('Delete ' + event.title + ', ' + describe(event.start, event.end) + '?')) return;
-            if (await change('deleteSlot', { eventId: event.id })) calendar.refetchEvents();
           },
         });
         calendar.render();

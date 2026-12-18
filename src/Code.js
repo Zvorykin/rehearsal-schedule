@@ -95,32 +95,27 @@ function createSlot({ token, start, end, bandId }) {
   if (!band) throw new Error('Choose a band.');
   const range = parseRange(start, end, caller);
 
-  return withLock(() => {
-    assertFree(range, null);
-    const event = Calendar.Events.insert({
-      summary: band.name,
-      start: { dateTime: range.start.toISOString(), timeZone: Session.getScriptTimeZone() },
-      end: { dateTime: range.end.toISOString(), timeZone: Session.getScriptTimeZone() },
-      extendedProperties: { private: { band: band.id } },
-    }, getCalendarId());
-    return toSlot(event, caller, getBands());
-  });
+  // Overlaps between bands are allowed (changeovers, shared sessions), so no free-time check.
+  const event = Calendar.Events.insert({
+    summary: band.name,
+    start: { dateTime: range.start.toISOString(), timeZone: Session.getScriptTimeZone() },
+    end: { dateTime: range.end.toISOString(), timeZone: Session.getScriptTimeZone() },
+    extendedProperties: { private: { band: band.id } },
+  }, getCalendarId());
+  return toSlot(event, caller, getBands());
 }
 
-/** Moves or resizes one event (one occurrence, if it belongs to a series). */
+/** Changes the time of one event (one occurrence, if it belongs to a series). */
 function moveSlot({ token, eventId, start, end }) {
   const caller = requireCaller(token);
   const event = getEditableEvent(caller, eventId);
   const range = parseRange(start, end, caller);
 
-  return withLock(() => {
-    assertFree(range, event.id);
-    const patched = Calendar.Events.patch({
-      start: { dateTime: range.start.toISOString(), timeZone: Session.getScriptTimeZone() },
-      end: { dateTime: range.end.toISOString(), timeZone: Session.getScriptTimeZone() },
-    }, getCalendarId(), event.id);
-    return toSlot(patched, caller, getBands());
-  });
+  const patched = Calendar.Events.patch({
+    start: { dateTime: range.start.toISOString(), timeZone: Session.getScriptTimeZone() },
+    end: { dateTime: range.end.toISOString(), timeZone: Session.getScriptTimeZone() },
+  }, getCalendarId(), event.id);
+  return toSlot(patched, caller, getBands());
 }
 
 /** Deletes one event (one occurrence, if it belongs to a series). */
@@ -165,20 +160,6 @@ function listEvents(from, to) {
   return events;
 }
 
-/** Throws if any event other than `exceptId` intersects the range. Touching ends are fine. */
-function assertFree(range, exceptId) {
-  const clash = listEvents(range.start, range.end).find(event => event.id !== exceptId);
-  if (!clash) return;
-  const bands = getBands();
-  const band = bands.find(b => b.id === bandOf(clash));
-  const who = band ? band.name : clash.summary || 'another booking';
-  if (!clash.start.dateTime) throw new Error('The room is booked all day: ' + who + '.');
-  const tz = Session.getScriptTimeZone();
-  const from = Utilities.formatDate(new Date(clash.start.dateTime), tz, 'EEE d MMM HH:mm');
-  const to = Utilities.formatDate(new Date(clash.end.dateTime), tz, 'HH:mm');
-  throw new Error('Overlaps with ' + who + ', ' + from + '–' + to + '.');
-}
-
 function getEditableEvent(caller, eventId) {
   if (typeof eventId !== 'string' || !eventId) throw new Error('Missing event.');
   const event = Calendar.Events.get(getCalendarId(), eventId);
@@ -201,17 +182,6 @@ function parseRange(start, end, caller) {
   if (hours > MAX_SLOT_HOURS) throw new Error('A slot can be at most ' + MAX_SLOT_HOURS + ' hours long.');
   if (!caller.admin && range.end <= new Date()) throw new Error('This time is already in the past.');
   return range;
-}
-
-/** Overlap check and write must run as one step, or two bands can book the same time. */
-function withLock(fn) {
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) throw new Error('The schedule is busy. Try again.');
-  try {
-    return fn();
-  } finally {
-    lock.releaseLock();
-  }
 }
 
 function requireCaller(token) {
