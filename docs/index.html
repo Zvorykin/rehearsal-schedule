@@ -108,6 +108,13 @@
       .fc .fc-event-title { font-weight: 600; }
       .fc .fc-event-time { font-size: 12px; opacity: 0.85; }
       .fc .fc-daygrid-dot-event { border-radius: 6px; }
+      /* Narrow bookings (side by side, phones): band name first, then the time, which may wrap. */
+      .fc .fc-v-event .fc-event-main { container-type: inline-size; }
+      @container (max-width: 110px) {
+        .fc .fc-v-event .fc-event-title-container { order: -1; flex-grow: 0; }
+        .fc .fc-v-event .fc-event-title { font-size: 12px; }
+        .fc .fc-v-event .fc-event-time { white-space: normal; margin-bottom: 0; }
+      }
 
       /* Big "+" in each all-day cell from today on: a click there opens the booking dialog. */
       body.can-book .fc-timegrid .fc-daygrid-day:not(.fc-day-past) .fc-daygrid-day-frame { position: relative; cursor: pointer; }
