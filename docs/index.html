@@ -23,6 +23,8 @@
       dialog label { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
       dialog .buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
       #slot-delete { margin-right: auto; color: #b71c1c; }
+      dialog fieldset { border: none; padding: 0; margin: 0 0 8px; }
+      dialog fieldset label, #slot-repeat-row { justify-content: flex-start; gap: 6px; }
     </style>
   </head>
   <body>
@@ -41,6 +43,12 @@
         <label>Date <input type="date" id="slot-date" required></label>
         <label>From <input type="time" id="slot-start" step="300" required></label>
         <label>To <input type="time" id="slot-end" step="300" required></label>
+        <label id="slot-repeat-row"><input type="checkbox" id="slot-repeat"> Repeat weekly</label>
+        <fieldset id="slot-scope-row">
+          <label><input type="radio" name="slot-scope" value="this" checked> Only this date</label>
+          <label><input type="radio" name="slot-scope" value="following"> This and following dates</label>
+        </fieldset>
+        <label id="slot-until-row">Repeat until <input type="date" id="slot-until"></label>
         <p id="slot-error" role="alert"></p>
         <div class="buttons">
           <button type="button" id="slot-delete">Delete</button>
@@ -72,6 +80,7 @@
       // and the exact times can be changed there. Dragging a slot moves it by whole periods.
       const PERIODS = { first: '11:00', last: '23:00', hours: 3 };
       const HOUR = 3600000;
+      const DEFAULT_REPEAT_WEEKS = 12;
 
       // Dark text on light band colors (e.g. silver), white text otherwise.
       function textColorFor(hex) {
@@ -102,17 +111,39 @@
         // The slot being edited in the dialog, or null for a new booking.
         let editing = null;
 
+        const scope = () => $('slot-form').elements['slot-scope'].value;
+        const isSeries = () => !!(editing && editing.extendedProps.seriesId);
+
+        // Shows the repeat fields that apply: "Repeat weekly" for a new slot,
+        // the scope choice for a series occurrence, and the end date when a series is written.
+        function updateRepeatFields() {
+          $('slot-repeat-row').hidden = !!editing;
+          $('slot-scope-row').hidden = !isSeries();
+          $('slot-until-row').hidden = editing ? !(isSeries() && scope() === 'following') : !$('slot-repeat').checked;
+        }
+
         function openDialog(event, start, end) {
           editing = event;
-          $('slot-title').textContent = event ? event.title : 'New booking' + (me.admin ? '' : ': ' + me.name);
+          $('slot-title').textContent = event
+            ? event.title + (isSeries() ? ' (weekly)' : '')
+            : 'New booking' + (me.admin ? '' : ': ' + me.name);
           $('slot-band-row').hidden = !!event || !me.admin;
           $('slot-delete').hidden = !event;
           $('slot-date').value = dateValue(start);
           $('slot-start').value = timeValue(start);
           $('slot-end').value = timeValue(end);
+          $('slot-repeat').checked = false;
+          $('slot-form').elements['slot-scope'].value = 'this';
+          const until = isSeries() && event.extendedProps.until
+            ? new Date(event.extendedProps.until)
+            : new Date(start.getTime() + DEFAULT_REPEAT_WEEKS * 7 * 24 * HOUR);
+          $('slot-until').value = dateValue(until);
           $('slot-error').textContent = '';
+          updateRepeatFields();
           $('slot-dialog').showModal();
         }
+        $('slot-repeat').addEventListener('change', updateRepeatFields);
+        $('slot-scope-row').addEventListener('change', updateRepeatFields);
 
         // Runs one dialog action; keeps the dialog open with the server's message on failure.
         async function submit(action, args) {
@@ -139,12 +170,22 @@
             $('slot-error').textContent = 'The end time must be after the start time.';
             return;
           }
-          const times = { start: start.toISOString(), end: end.toISOString() };
-          if (editing) submit('moveSlot', Object.assign({ eventId: editing.id }, times));
-          else submit('createSlot', Object.assign({ bandId: me.admin ? $('slot-band').value : me.bandId }, times));
+          const args = { start: start.toISOString(), end: end.toISOString() };
+          if (!$('slot-until-row').hidden) {
+            if (!$('slot-until').value) {
+              $('slot-error').textContent = 'Choose the date of the last weekly slot.';
+              return;
+            }
+            args.until = new Date($('slot-until').value + 'T23:59:59').toISOString();
+          }
+          if (editing) submit('moveSlot', Object.assign({ eventId: editing.id, scope: scope() }, args));
+          else submit('createSlot', Object.assign({ bandId: me.admin ? $('slot-band').value : me.bandId }, args));
         });
         $('slot-delete').addEventListener('click', () => {
-          if (confirm('Delete this booking?')) submit('deleteSlot', { eventId: editing.id });
+          const following = isSeries() && scope() === 'following';
+          if (confirm(following ? 'Delete this and all following weekly slots?' : 'Delete this booking?')) {
+            submit('deleteSlot', { eventId: editing.id, scope: following ? 'following' : 'this' });
+          }
         });
         $('slot-cancel').addEventListener('click', () => $('slot-dialog').close());
 
@@ -179,6 +220,8 @@
                 startEditable: slot.editable,
                 durationEditable: false, // exact length is set in the dialog
                 canEdit: slot.editable,
+                seriesId: slot.seriesId,
+                until: slot.until,
               }))))
               .catch(err => {
                 $('error').textContent = err.message;

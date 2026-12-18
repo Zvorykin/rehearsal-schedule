@@ -55,6 +55,7 @@ function setup() {
 const API = { whoami, listSlots, createSlot, moveSlot, deleteSlot };
 
 const MAX_SLOT_HOURS = 12;
+const MAX_REPEAT_DAYS = 366;
 
 function doPost(e) {
   let response;
@@ -81,49 +82,128 @@ function whoami({ token }) {
   return { me, bands: bands.map(({ id, name, color }) => ({ id, name, color })) };
 }
 
-/** Occurrences between `from` and `to` (RFC 3339), recurring series expanded. */
+/**
+ * Occurrences between `from` and `to` (RFC 3339), recurring series expanded.
+ * Editable occurrences of a weekly series carry `seriesId` and the series end (`until`).
+ */
 function listSlots({ token, from, to }) {
   const caller = resolveCaller(token);
   const bands = getBands();
-  return listEvents(parseTime(from), parseTime(to)).map(event => toSlot(event, caller, bands));
+  const untilBySeries = {};
+  return listEvents(parseTime(from), parseTime(to)).map(event => {
+    const slot = toSlot(event, caller, bands);
+    if (event.recurringEventId && slot.editable) {
+      if (!(event.recurringEventId in untilBySeries)) {
+        untilBySeries[event.recurringEventId] = untilOf(Calendar.Events.get(getCalendarId(), event.recurringEventId));
+      }
+      slot.seriesId = event.recurringEventId;
+      slot.until = untilBySeries[event.recurringEventId];
+    }
+    return slot;
+  });
 }
 
-/** Books [start, end) for the caller's band; an admin passes `bandId`. */
-function createSlot({ token, start, end, bandId }) {
+/**
+ * Books [start, end) for the caller's band; an admin passes `bandId`.
+ * With `until` (RFC 3339), the slot repeats weekly up to and including that time.
+ */
+function createSlot({ token, start, end, bandId, until }) {
   const caller = requireCaller(token);
   const band = getBands().find(b => b.id === (caller.admin ? bandId : caller.bandId));
   if (!band) throw new Error('Choose a band.');
   const range = parseRange(start, end, caller);
 
   // Overlaps between bands are allowed (changeovers, shared sessions), so no free-time check.
-  const event = Calendar.Events.insert({
+  const event = Calendar.Events.insert(Object.assign({
     summary: band.name,
-    start: { dateTime: range.start.toISOString(), timeZone: Session.getScriptTimeZone() },
-    end: { dateTime: range.end.toISOString(), timeZone: Session.getScriptTimeZone() },
     extendedProperties: { private: { band: band.id } },
-  }, getCalendarId());
+  }, times(range), until ? { recurrence: [weeklyRule(range, until)] } : {}), getCalendarId());
   return toSlot(event, caller, getBands());
 }
 
-/** Changes the time of one event (one occurrence, if it belongs to a series). */
-function moveSlot({ token, eventId, start, end }) {
+/**
+ * Changes the time of one event. For an occurrence of a weekly series, `scope` is
+ * "this" (only this occurrence) or "following" (this and later occurrences: the series
+ * ends before this occurrence and a new weekly series starts at the new time, until `until`).
+ */
+function moveSlot({ token, eventId, start, end, scope, until }) {
   const caller = requireCaller(token);
   const event = getEditableEvent(caller, eventId);
   const range = parseRange(start, end, caller);
 
-  const patched = Calendar.Events.patch({
-    start: { dateTime: range.start.toISOString(), timeZone: Session.getScriptTimeZone() },
-    end: { dateTime: range.end.toISOString(), timeZone: Session.getScriptTimeZone() },
-  }, getCalendarId(), event.id);
+  if (scope === 'following') {
+    const series = getSeries(event);
+    // Create the new series first: if ending the old one fails, a duplicate is visible, nothing is lost.
+    const created = Calendar.Events.insert(Object.assign({
+      summary: series.summary,
+      extendedProperties: series.extendedProperties,
+      recurrence: [weeklyRule(range, until)],
+    }, times(range)), getCalendarId());
+    endSeriesBefore(series, event);
+    return toSlot(created, caller, getBands());
+  }
+  const patched = Calendar.Events.patch(times(range), getCalendarId(), event.id);
   return toSlot(patched, caller, getBands());
 }
 
-/** Deletes one event (one occurrence, if it belongs to a series). */
-function deleteSlot({ token, eventId }) {
+/** Deletes one event; for a series occurrence with scope "following", also every later one. */
+function deleteSlot({ token, eventId, scope }) {
   const caller = requireCaller(token);
   const event = getEditableEvent(caller, eventId);
-  Calendar.Events.remove(getCalendarId(), event.id);
+  if (scope === 'following') endSeriesBefore(getSeries(event), event);
+  else Calendar.Events.remove(getCalendarId(), event.id);
   return { id: event.id };
+}
+
+function times(range) {
+  const timeZone = Session.getScriptTimeZone();
+  return {
+    start: { dateTime: range.start.toISOString(), timeZone },
+    end: { dateTime: range.end.toISOString(), timeZone },
+  };
+}
+
+function weeklyRule(range, until) {
+  const last = parseTime(until);
+  if (last < range.start) throw new Error('The repeat end date must be after the first date.');
+  if (last - range.start > MAX_REPEAT_DAYS * 24 * 3600000) {
+    throw new Error('A weekly slot can repeat for at most ' + MAX_REPEAT_DAYS + ' days.');
+  }
+  return 'RRULE:FREQ=WEEKLY;UNTIL=' + utcStamp(last);
+}
+
+function utcStamp(date) {
+  return Utilities.formatDate(date, 'UTC', "yyyyMMdd'T'HHmmss'Z'");
+}
+
+/** End of a series as RFC 3339, or null if it repeats forever (e.g. created in Google Calendar). */
+function untilOf(series) {
+  const rule = (series.recurrence || []).find(line => line.startsWith('RRULE:')) || '';
+  const match = rule.match(/UNTIL=(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})Z)?/);
+  if (!match) return null;
+  const [, y, mo, d, h = '23', mi = '59', sec = '59'] = match;
+  return y + '-' + mo + '-' + d + 'T' + h + ':' + mi + ':' + sec + 'Z';
+}
+
+function getSeries(occurrence) {
+  if (!occurrence.recurringEventId) throw new Error('This slot does not repeat.');
+  return Calendar.Events.get(getCalendarId(), occurrence.recurringEventId);
+}
+
+/** Makes `series` stop before `occurrence`; removes it if that leaves no occurrences. */
+function endSeriesBefore(series, occurrence) {
+  const cut = new Date(occurrence.originalStartTime.dateTime);
+  if (cut <= new Date(series.start.dateTime)) {
+    Calendar.Events.remove(getCalendarId(), series.id);
+    return;
+  }
+  const until = 'UNTIL=' + utcStamp(new Date(cut.getTime() - 1000));
+  const recurrence = series.recurrence.map(line => {
+    if (!line.startsWith('RRULE:')) return line;
+    const parts = line.slice('RRULE:'.length).split(';').filter(part => !/^(UNTIL|COUNT)=/.test(part));
+    return 'RRULE:' + parts.concat(until).join(';');
+  });
+  Calendar.Events.patch({ recurrence }, getCalendarId(), series.id);
 }
 
 function toSlot(event, caller, bands) {

@@ -52,11 +52,11 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 | Function | Rule |
 |---|---|
 | `listSlots(token, from, to)` | Anyone. Returns expanded occurrences (`singleEvents=true`) with band, color and `editable` for the caller |
-| `createSlot(token, {start, end, weeklyUntil?})` | Valid band token |
-| `moveSlot(token, eventId, start, end, scope)` | Owner band or admin. `scope` is `this` (one occurrence) or `series` |
+| `createSlot(token, {start, end, until?})` | Valid band token |
+| `moveSlot(token, eventId, start, end, scope)` | Owner band or admin. `scope` is `this` (one occurrence) or `following` (this and later occurrences; needs `until`) |
 | `deleteSlot(token, eventId, scope)` | Owner band or admin. Same `scope` |
 
-- Recurring slots: weekly only, with an end date at most 6 months ahead. Bands extend the series when the end date gets close.
+- Recurring slots: weekly only, with an end date at most 366 days ahead. To extend a series, open its latest occurrence, choose "This and following dates" and set a later end date.
 - Errors return a plain message that the page shows to the user (for example "You can change only your own band's slots.").
 
 ## Status
@@ -66,6 +66,7 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 - 2026-12-18: phase 3 code deployed (`whoami`, `createSlot`, `moveSlot`, `deleteSlot`; ownership, overlap and time checks under a script lock). Rejection paths tested with curl; booking with real band links still to be tested in a browser.
 - 2026-12-18: real bands in `bands.json` (Мечтатель, MyStory, Nimea). Default periods 11:00–14:00, 14:00–17:00, 17:00–20:00, 20:00–23:00: the week view shows one row per period, so a click books one period and drags move by whole periods. The server still accepts any times up to 12 hours. Deploy with `npm run deploy`.
 - 2026-12-18: time zone `Europe/Moscow` confirmed. Overlap blocking removed. Clicking a period or a slot opens a dialog with date and exact start and end times (5-minute steps, 11:00–23:00); the dialog also deletes. Dragging moves a slot by whole periods; resizing is done in the dialog. Creating a slot with a real band link works (a Nimea booking exists).
+- 2026-12-18: phase 4 code deployed. New slots can repeat weekly until a chosen date (default 12 weeks, at most 366 days). For an occurrence of a series, the dialog offers "Only this date" or "This and following dates": the latter ends the old series before that date (`UNTIL`) and starts a new series at the new time with its own end date, so past occurrences keep their history. Dragging moves only that occurrence. Still to be tested in a browser with a band link.
 - Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases
