@@ -6,6 +6,7 @@
     <!-- Band links carry a secret token in the query string: never send it in Referer headers. -->
     <meta name="referrer" content="no-referrer">
     <title>Расписание репетиций</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8E%B8%3C/text%3E%3C/svg%3E">
     <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.22/index.global.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@fullcalendar/core@6.1.22/locales/ru.global.min.js"></script>
     <style>
@@ -18,7 +19,7 @@
       #legend span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; background: var(--color); }
       #error, #slot-error, #bands-error { color: #b71c1c; margin: 0 0 8px; }
       #error:empty, #slot-error:empty, #bands-error:empty { display: none; }
-      /* Wider first column with the "Добавить" label centered (FullCalendar caps it at 60px). */
+      /* Wider first column with its label centered (FullCalendar caps it at 60px). */
       .fc .fc-timegrid-axis-cushion { max-width: none; }
       .fc .fc-timegrid-axis-cushion, .fc .fc-timegrid-slot-label-cushion { padding: 0 12px; }
       .fc .fc-timegrid-axis-frame { justify-content: center; }
@@ -421,7 +422,7 @@
         me = info.me;
         $('who').textContent = me ? 'Бронирование: ' + me.name : 'Только просмотр. Чтобы бронировать, откройте ссылку своей группы.';
         document.body.classList.toggle('can-book', !!me);
-        calendar.setOption('allDayContent', me ? 'Добавить' : 'Весь день');
+        if (me) calendar.setOption('allDayContent', '');
         renderBands(info.bands);
 
         if (me && me.admin) {

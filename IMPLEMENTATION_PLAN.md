@@ -69,7 +69,8 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 - 2026-12-18: phase 4 code deployed. New slots can repeat weekly until a chosen date (default 12 weeks, at most 366 days). For an occurrence of a series, the dialog offers "Only this date" or "This and following dates": the latter ends the old series before that date (`UNTIL`) and starts a new series at the new time with its own end date, so past occurrences keep their history. Dragging moves only that occurrence. Still to be tested in a browser with a band link.
 - 2026-12-18: Russian interface; "Добавить" all-day row with a "+" per day; admin "Ссылки" dialog with every band link and an add-band form. Bands moved from `bands.json` to the `BAND_LIST` script property so the admin can add them from the page; existing tokens kept. Week view headers show weekday and day only.
 - 2026-12-18: page loads faster: the calendar renders at once, `whoami` and the first `listSlots` run in parallel, "Загрузка…" shows while loading, and in week view the previous and next weeks are prefetched (cached 2 minutes, cleared on own changes).
-- 2026-12-18: added a 08:00–11:00 period before the others; the grid and the dialog's time inputs now run 08:00–23:00. The "Добавить" row books the first period (08:00–11:00).
+- 2026-12-18: added a 08:00–11:00 period before the others; the grid and the dialog's time inputs now run 08:00–23:00. The all-day row (a "+" per day, label removed later) books the first period (08:00–11:00).
+- 2026-12-18: "Добавить" label removed from the all-day row for band and admin links (view-only links still see "Весь день"); guitar emoji favicon.
 - Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases
