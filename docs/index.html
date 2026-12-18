@@ -144,6 +144,17 @@
       #bands-list input[type=text] { min-width: 0; }
       #band-form { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
       #band-form h3 { margin: 0 0 8px; font-size: 16px; }
+      /* Phones: tighter page, title on its own toolbar line, short period labels (see PHONE). */
+      @media (max-width: 600px) {
+        body { padding: 10px; }
+        #who { font-size: 15px; }
+        #calendar { padding: 8px; border-radius: 12px; }
+        .fc .fc-toolbar.fc-header-toolbar { flex-wrap: wrap; gap: 8px; }
+        .fc .fc-toolbar-chunk:nth-child(2) { order: -1; flex-basis: 100%; text-align: center; }
+        .fc .fc-toolbar-title { font-size: 16px; }
+        .fc .fc-button { font-size: 13px; padding: 5px 8px; }
+        .fc .fc-timegrid-axis-cushion, .fc .fc-timegrid-slot-label-cushion { padding: 0 4px; }
+      }
       .hint { color: var(--muted); margin: 0 0 12px; max-width: 32em; font-size: 14px; }
     </style>
     <script>
@@ -234,6 +245,10 @@
       const PERIODS = { first: '08:00', last: '23:00', hours: 3 };
       const HOUR = 3600000;
       const DEFAULT_REPEAT_WEEKS = 12;
+      // Phones get day and 3-day views instead of the week, which is too narrow to read there.
+      const PHONE = matchMedia('(max-width: 600px)');
+      const gridViews = () => PHONE.matches ? 'timeGridDay,timeGrid3Day' : 'timeGridWeek';
+      const toolbar = () => ({ left: 'prev,next today', center: 'title', right: gridViews() + ',dayGridMonth' });
 
       // Dark text on light band colors (e.g. silver), white text otherwise.
       function textColorFor(hex) {
@@ -247,7 +262,7 @@
       const shiftDays = (date, days) => { const d = new Date(date); d.setDate(d.getDate() + days); return d; };
 
       // Each Apps Script call takes 1.5–5 s, so slot lists are cached per visible range for a short
-      // time, and the week view prefetches the previous and next week. Own changes clear the cache.
+      // time, and the day, 3-day and week views prefetch the range before and after. Own changes clear the cache.
       const CACHE_MS = 2 * 60 * 1000;
       const slotCache = new Map(); // "from|to" -> { time, request }
 
@@ -451,15 +466,16 @@
         $('slot-cancel').addEventListener('click', () => $('slot-dialog').close());
 
         const calendar = new FullCalendar.Calendar($('calendar'), {
-          initialView: 'timeGridWeek',
+          initialView: PHONE.matches ? 'timeGrid3Day' : 'timeGridWeek',
           locale: 'ru',
           firstDay: 1,
           allDayContent: '',
           views: {
-            // Week view headers: weekday and day of month only ("пн 14").
-            timeGridWeek: {
+            // Day column headers: weekday and day of month only ("пн 14").
+            timeGrid: {
               dayHeaderContent: arg => arg.date.toLocaleDateString('ru', { weekday: 'short' }) + ' ' + arg.date.getDate(),
             },
+            timeGrid3Day: { type: 'timeGrid', duration: { days: 3 }, buttonText: '3 дня' },
           },
           height: 'auto',
           nowIndicator: true,
@@ -468,10 +484,12 @@
           slotDuration: { hours: PERIODS.hours },
           slotLabelContent: arg => {
             const hour = arg.date.getHours();
-            return pad(hour) + ':00–' + pad(hour + PERIODS.hours) + ':00';
+            return PHONE.matches
+              ? pad(hour) + '–' + pad(hour + PERIODS.hours)
+              : pad(hour) + ':00–' + pad(hour + PERIODS.hours) + ':00';
           },
           eventTimeFormat: { hour: '2-digit', minute: '2-digit', hour12: false },
-          headerToolbar: { left: 'prev,next today', center: 'title', right: 'timeGridWeek,dayGridMonth' },
+          headerToolbar: toolbar(),
           slotEventOverlap: false, // bands may overlap: show overlapping slots side by side
           eventLongPressDelay: 300,
           eventAllow: info => !info.allDay,
@@ -481,10 +499,11 @@
           events: (info, success, failure) => {
             fetchSlots(info.startStr, info.endStr)
               .then(slots => {
-                if (calendar.view.type === 'timeGridWeek') {
-                  for (const days of [7, -7]) {
+                if (calendar.view.type.startsWith('timeGrid')) {
+                  const length = Math.round((info.end - info.start) / (24 * HOUR));
+                  for (const days of [length, -length]) {
                     fetchSlots(calendar.formatIso(shiftDays(info.start, days)), calendar.formatIso(shiftDays(info.end, days)))
-                      .catch(() => {}); // a failed prefetch is retried when the week is opened
+                      .catch(() => {}); // a failed prefetch is retried when that range is opened
                   }
                 }
                 return slots;
@@ -536,6 +555,11 @@
           },
         });
         calendar.render();
+        // Rotating a phone or resizing a window across the PHONE width swaps the grid views.
+        PHONE.addEventListener('change', () => {
+          calendar.setOption('headerToolbar', toolbar());
+          if (calendar.view.type.startsWith('timeGrid')) calendar.changeView(PHONE.matches ? 'timeGrid3Day' : 'timeGridWeek');
+        });
 
         function reload() {
           slotCache.clear();

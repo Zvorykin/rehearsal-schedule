@@ -73,6 +73,7 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 - 2026-12-18: all-day row has no label and is lower; guitar emoji favicon.
 - 2026-12-18: modern restyle (card calendar, light grid with striped periods, rounded bookings with a band-color strip, soft buttons, pill legend, blurred dialog backdrop) with a dark theme; the header button switches Авто/Светлая/Тёмная and is remembered in localStorage.
 - 2026-12-18: narrow bookings (under 110px, e.g. side by side) show the band name first and the time below it, wrapped if needed.
+- 2026-12-18: phones (up to 600px wide) get "День" and "3 дня" views (3 days by default) instead of the week, short period labels ("08–11"), and the toolbar title on its own line.
 - Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases
