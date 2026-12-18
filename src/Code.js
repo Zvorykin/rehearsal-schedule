@@ -52,7 +52,7 @@ function setup() {
  * Request body: {"action": "<name>", ...arguments}. Response: {"ok": true, "data": ...}
  * or {"ok": false, "error": "<message>"}.
  */
-const API = { whoami, listSlots, createSlot, moveSlot, deleteSlot };
+const API = { whoami, links, listSlots, createSlot, moveSlot, deleteSlot };
 
 const MAX_SLOT_HOURS = 12;
 const MAX_REPEAT_DAYS = 366;
@@ -62,7 +62,7 @@ function doPost(e) {
   try {
     const request = JSON.parse(e.postData.contents);
     if (!Object.prototype.hasOwnProperty.call(API, request.action)) {
-      throw new Error('Unknown action: ' + request.action);
+      throw new Error('Неизвестное действие: ' + request.action);
     }
     response = { ok: true, data: API[request.action](request) };
   } catch (err) {
@@ -77,9 +77,18 @@ function whoami({ token }) {
   const caller = resolveCaller(token);
   const bands = getBands();
   let me = null;
-  if (caller && caller.admin) me = { admin: true, name: 'Admin' };
+  if (caller && caller.admin) me = { admin: true, name: 'Администратор' };
   else if (caller) me = { bandId: caller.bandId, name: bands.find(b => b.id === caller.bandId).name };
   return { me, bands: bands.map(({ id, name, color }) => ({ id, name, color })) };
+}
+
+/** Admin only: the secret link of every band, and the view-only link. */
+function links({ token }) {
+  const caller = requireCaller(token);
+  if (!caller.admin) throw new Error('Ссылки доступны только администратору.');
+  return [{ name: 'Только просмотр', url: PAGE_URL }].concat(getBands()
+    .filter(band => band.token)
+    .map(band => ({ name: band.name, url: PAGE_URL + '?band=' + encodeURIComponent(band.token) })));
 }
 
 /**
@@ -110,7 +119,7 @@ function listSlots({ token, from, to }) {
 function createSlot({ token, start, end, bandId, until }) {
   const caller = requireCaller(token);
   const band = getBands().find(b => b.id === (caller.admin ? bandId : caller.bandId));
-  if (!band) throw new Error('Choose a band.');
+  if (!band) throw new Error('Выберите группу.');
   const range = parseRange(start, end, caller);
 
   // Overlaps between bands are allowed (changeovers, shared sessions), so no free-time check.
@@ -165,9 +174,9 @@ function times(range) {
 
 function weeklyRule(range, until) {
   const last = parseTime(until);
-  if (last < range.start) throw new Error('The repeat end date must be after the first date.');
+  if (last < range.start) throw new Error('Дата окончания повтора должна быть позже первой даты.');
   if (last - range.start > MAX_REPEAT_DAYS * 24 * 3600000) {
-    throw new Error('A weekly slot can repeat for at most ' + MAX_REPEAT_DAYS + ' days.');
+    throw new Error('Еженедельная бронь может повторяться не дольше ' + MAX_REPEAT_DAYS + ' дней.');
   }
   return 'RRULE:FREQ=WEEKLY;UNTIL=' + utcStamp(last);
 }
@@ -186,7 +195,7 @@ function untilOf(series) {
 }
 
 function getSeries(occurrence) {
-  if (!occurrence.recurringEventId) throw new Error('This slot does not repeat.');
+  if (!occurrence.recurringEventId) throw new Error('Эта бронь не повторяется.');
   return Calendar.Events.get(getCalendarId(), occurrence.recurringEventId);
 }
 
@@ -212,7 +221,7 @@ function toSlot(event, caller, bands) {
   const allDay = !event.start.dateTime;
   return {
     id: event.id,
-    title: band ? band.name : event.summary || 'Busy',
+    title: band ? band.name : event.summary || 'Занято',
     start: event.start.dateTime || event.start.date,
     end: event.end.dateTime || event.end.date,
     allDay,
@@ -241,32 +250,32 @@ function listEvents(from, to) {
 }
 
 function getEditableEvent(caller, eventId) {
-  if (typeof eventId !== 'string' || !eventId) throw new Error('Missing event.');
+  if (typeof eventId !== 'string' || !eventId) throw new Error('Не указана бронь.');
   const event = Calendar.Events.get(getCalendarId(), eventId);
-  if (event.status === 'cancelled') throw new Error('This slot no longer exists. Reload the page.');
-  if (!event.start.dateTime) throw new Error('All-day events can be changed only in Google Calendar.');
-  if (!canEdit(caller, bandOf(event))) throw new Error('You can change only your own band\'s slots.');
+  if (event.status === 'cancelled') throw new Error('Этой брони больше нет. Обновите страницу.');
+  if (!event.start.dateTime) throw new Error('События на весь день меняются только в Google Календаре.');
+  if (!canEdit(caller, bandOf(event))) throw new Error('Можно менять только брони своей группы.');
   return event;
 }
 
 function parseTime(value) {
   const date = new Date(value);
-  if (typeof value !== 'string' || isNaN(date.getTime())) throw new Error('Invalid time: ' + value);
+  if (typeof value !== 'string' || isNaN(date.getTime())) throw new Error('Неверное время: ' + value);
   return date;
 }
 
 function parseRange(start, end, caller) {
   const range = { start: parseTime(start), end: parseTime(end) };
   const hours = (range.end - range.start) / 3600000;
-  if (hours <= 0) throw new Error('The slot must end after it starts.');
-  if (hours > MAX_SLOT_HOURS) throw new Error('A slot can be at most ' + MAX_SLOT_HOURS + ' hours long.');
-  if (!caller.admin && range.end <= new Date()) throw new Error('This time is already in the past.');
+  if (hours <= 0) throw new Error('Бронь должна заканчиваться позже, чем начинается.');
+  if (hours > MAX_SLOT_HOURS) throw new Error('Бронь может длиться не больше ' + MAX_SLOT_HOURS + ' часов.');
+  if (!caller.admin && range.end <= new Date()) throw new Error('Это время уже прошло.');
   return range;
 }
 
 function requireCaller(token) {
   const caller = resolveCaller(token);
-  if (!caller) throw new Error('This link can only view the schedule.');
+  if (!caller) throw new Error('По этой ссылке можно только смотреть расписание.');
   return caller;
 }
 
@@ -301,6 +310,6 @@ function getBandTokens() {
 
 function getCalendarId() {
   const id = PropertiesService.getScriptProperties().getProperty('CALENDAR_ID');
-  if (!id) throw new Error('Not set up: run setup() in the Apps Script editor.');
+  if (!id) throw new Error('Не настроено: запустите setup() в редакторе Apps Script.');
   return id;
 }

@@ -1,12 +1,13 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <!-- Band links carry a secret token in the query string: never send it in Referer headers. -->
     <meta name="referrer" content="no-referrer">
-    <title>Rehearsal room</title>
+    <title>Расписание репетиций</title>
     <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.22/index.global.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@fullcalendar/core@6.1.22/locales/ru.global.min.js"></script>
     <style>
       body { margin: 0; padding: 12px; font-family: system-ui, sans-serif; }
       [hidden] { display: none !important; }
@@ -25,11 +26,23 @@
       #slot-delete { margin-right: auto; color: #b71c1c; }
       dialog fieldset { border: none; padding: 0; margin: 0 0 8px; }
       dialog fieldset label, #slot-repeat-row { justify-content: flex-start; gap: 6px; }
+      #links-list { list-style: none; padding: 0; margin: 0; }
+      #links-list li { display: grid; grid-template-columns: 9em 1fr auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+      #links-list input { min-width: 0; }
+      .hint { color: #555; margin: 0 0 12px; max-width: 32em; }
+      /* Big "+" in each all-day cell from today on: a click there opens the booking dialog. */
+      body.can-book .fc-timegrid .fc-daygrid-day:not(.fc-day-past) .fc-daygrid-day-frame { position: relative; cursor: pointer; }
+      body.can-book .fc-timegrid .fc-daygrid-day:not(.fc-day-past) .fc-daygrid-day-frame::after {
+        content: '+'; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+        font-size: 2em; font-weight: 900; color: #9e9e9e; pointer-events: none;
+      }
+      body.can-book .fc-timegrid .fc-daygrid-day:not(.fc-day-past):hover .fc-daygrid-day-frame::after { color: #424242; }
     </style>
   </head>
   <body>
     <header>
       <span id="who"></span>
+      <button type="button" id="links-open" hidden>Ссылки</button>
       <span id="status" aria-live="polite"></span>
     </header>
     <div id="legend"></div>
@@ -39,23 +52,30 @@
     <dialog id="slot-dialog" aria-labelledby="slot-title">
       <form id="slot-form">
         <h2 id="slot-title"></h2>
-        <label id="slot-band-row">Band <select id="slot-band"></select></label>
-        <label>Date <input type="date" id="slot-date" required></label>
-        <label>From <input type="time" id="slot-start" step="300" required></label>
-        <label>To <input type="time" id="slot-end" step="300" required></label>
-        <label id="slot-repeat-row"><input type="checkbox" id="slot-repeat"> Repeat weekly</label>
+        <label id="slot-band-row">Группа <select id="slot-band"></select></label>
+        <label>Дата <input type="date" id="slot-date" required></label>
+        <label>С <input type="time" id="slot-start" step="300" required></label>
+        <label>До <input type="time" id="slot-end" step="300" required></label>
+        <label id="slot-repeat-row"><input type="checkbox" id="slot-repeat"> Повторять каждую неделю</label>
         <fieldset id="slot-scope-row">
-          <label><input type="radio" name="slot-scope" value="this" checked> Only this date</label>
-          <label><input type="radio" name="slot-scope" value="following"> This and following dates</label>
+          <label><input type="radio" name="slot-scope" value="this" checked> Только эту дату</label>
+          <label><input type="radio" name="slot-scope" value="following"> Эту и следующие даты</label>
         </fieldset>
-        <label id="slot-until-row">Repeat until <input type="date" id="slot-until"></label>
+        <label id="slot-until-row">Повторять до <input type="date" id="slot-until"></label>
         <p id="slot-error" role="alert"></p>
         <div class="buttons">
-          <button type="button" id="slot-delete">Delete</button>
-          <button type="button" id="slot-cancel">Cancel</button>
-          <button type="submit" id="slot-save">Save</button>
+          <button type="button" id="slot-delete">Удалить</button>
+          <button type="button" id="slot-cancel">Отмена</button>
+          <button type="submit" id="slot-save">Сохранить</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="links-dialog" aria-labelledby="links-title">
+      <h2 id="links-title">Ссылки</h2>
+      <p class="hint">Ссылка группы работает как пароль: по ней можно менять брони группы. Отправляйте её только участникам группы.</p>
+      <ul id="links-list"></ul>
+      <div class="buttons"><button type="button" id="links-close">Закрыть</button></div>
     </dialog>
 
     <script>
@@ -66,10 +86,15 @@
 
       // Plain-text body keeps this a "simple" CORS request (no preflight, which Apps Script cannot answer).
       async function api(action, args) {
-        const res = await fetch(API_URL, {
-          method: 'POST',
-          body: JSON.stringify(Object.assign({ action, token }, args)),
-        });
+        let res;
+        try {
+          res = await fetch(API_URL, {
+            method: 'POST',
+            body: JSON.stringify(Object.assign({ action, token }, args)),
+          });
+        } catch (err) {
+          throw new Error('Нет связи с сервером. Попробуйте ещё раз.');
+        }
         const body = await res.json();
         if (!body.ok) throw new Error(body.error);
         return body.data;
@@ -95,7 +120,8 @@
       async function main() {
         const { me, bands } = await api('whoami');
 
-        $('who').textContent = me ? 'Booking as ' + me.name : 'View only: open your band\'s link to book.';
+        $('who').textContent = me ? 'Бронирование: ' + me.name : 'Только просмотр. Чтобы бронировать, откройте ссылку своей группы.';
+        document.body.classList.toggle('can-book', !!me);
         $('legend').replaceChildren(...bands.map(band => {
           const item = document.createElement('span');
           item.textContent = band.name;
@@ -106,6 +132,44 @@
         for (const id of ['slot-start', 'slot-end']) {
           $(id).min = PERIODS.first;
           $(id).max = PERIODS.last;
+        }
+
+        if (me && me.admin) {
+          $('links-open').hidden = false;
+          $('links-open').addEventListener('click', openLinks);
+          $('links-close').addEventListener('click', () => $('links-dialog').close());
+        }
+
+        async function openLinks() {
+          $('links-open').disabled = true;
+          try {
+            const items = await api('links');
+            $('links-list').replaceChildren(...items.map(item => {
+              const row = document.createElement('li');
+              const name = document.createElement('span');
+              name.textContent = item.name;
+              const url = document.createElement('input');
+              url.readOnly = true;
+              url.value = item.url;
+              url.setAttribute('aria-label', 'Ссылка: ' + item.name);
+              url.addEventListener('focus', () => url.select());
+              const copy = document.createElement('button');
+              copy.type = 'button';
+              copy.textContent = 'Копировать';
+              copy.addEventListener('click', async () => {
+                await navigator.clipboard.writeText(item.url);
+                copy.textContent = 'Скопировано';
+                setTimeout(() => { copy.textContent = 'Копировать'; }, 1500);
+              });
+              row.append(name, url, copy);
+              return row;
+            }));
+            $('links-dialog').showModal();
+          } catch (err) {
+            $('error').textContent = err.message;
+          } finally {
+            $('links-open').disabled = false;
+          }
         }
 
         // The slot being edited in the dialog, or null for a new booking.
@@ -125,8 +189,8 @@
         function openDialog(event, start, end) {
           editing = event;
           $('slot-title').textContent = event
-            ? event.title + (isSeries() ? ' (weekly)' : '')
-            : 'New booking' + (me.admin ? '' : ': ' + me.name);
+            ? event.title + (isSeries() ? ' (каждую неделю)' : '')
+            : 'Новая бронь' + (me.admin ? '' : ': ' + me.name);
           $('slot-band-row').hidden = !!event || !me.admin;
           $('slot-delete').hidden = !event;
           $('slot-date').value = dateValue(start);
@@ -167,13 +231,13 @@
           const start = new Date(date + 'T' + $('slot-start').value);
           const end = new Date(date + 'T' + $('slot-end').value);
           if (end <= start) {
-            $('slot-error').textContent = 'The end time must be after the start time.';
+            $('slot-error').textContent = 'Время окончания должно быть позже времени начала.';
             return;
           }
           const args = { start: start.toISOString(), end: end.toISOString() };
           if (!$('slot-until-row').hidden) {
             if (!$('slot-until').value) {
-              $('slot-error').textContent = 'Choose the date of the last weekly slot.';
+              $('slot-error').textContent = 'Выберите дату последней еженедельной брони.';
               return;
             }
             args.until = new Date($('slot-until').value + 'T23:59:59').toISOString();
@@ -183,7 +247,7 @@
         });
         $('slot-delete').addEventListener('click', () => {
           const following = isSeries() && scope() === 'following';
-          if (confirm(following ? 'Delete this and all following weekly slots?' : 'Delete this booking?')) {
+          if (confirm(following ? 'Удалить эту и все следующие еженедельные брони?' : 'Удалить эту бронь?')) {
             submit('deleteSlot', { eventId: editing.id, scope: following ? 'following' : 'this' });
           }
         });
@@ -191,7 +255,9 @@
 
         const calendar = new FullCalendar.Calendar($('calendar'), {
           initialView: 'timeGridWeek',
+          locale: 'ru',
           firstDay: 1,
+          allDayContent: me ? 'Добавить' : 'Весь день',
           height: 'auto',
           nowIndicator: true,
           slotMinTime: PERIODS.first,
@@ -242,7 +308,7 @@
 
           eventDrop: async info => {
             const { event } = info;
-            $('status').textContent = 'Saving…';
+            $('status').textContent = 'Сохранение…';
             $('error').textContent = '';
             try {
               await api('moveSlot', { eventId: event.id, start: event.start.toISOString(), end: event.end.toISOString() });
