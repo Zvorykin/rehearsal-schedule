@@ -116,10 +116,10 @@
         return body.data;
       }
 
-      // Default booking periods: 11:00–14:00, 14:00–17:00, 17:00–20:00, 20:00–23:00.
+      // Default booking periods: 08:00–11:00, 11:00–14:00, 14:00–17:00, 17:00–20:00, 20:00–23:00.
       // One grid row per period: a click opens the booking dialog with that period filled in,
       // and the exact times can be changed there. Dragging a slot moves it by whole periods.
-      const PERIODS = { first: '11:00', last: '23:00', hours: 3 };
+      const PERIODS = { first: '08:00', last: '23:00', hours: 3 };
       const HOUR = 3600000;
       const DEFAULT_REPEAT_WEEKS = 12;
 

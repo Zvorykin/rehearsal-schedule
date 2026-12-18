@@ -101,3 +101,5 @@ User accounts, payments or rent split, a mobile app, approval workflows, change 
 
 - Moving one occurrence of a series through the Advanced Calendar service: confirm in phase 4 that it creates an exception and does not touch the rest of the series.
 - Server latency (0.5–2 s per call): FullCalendar must show a pending state and roll back a drag if the server rejects it.
+- 2026-12-18: page loads faster: the calendar renders at once, `whoami` and the first `listSlots` run in parallel, "Загрузка…" shows while loading, and in week view the previous and next weeks are prefetched (cached 2 minutes, cleared on own changes).
+- 2026-12-18: added a 08:00–11:00 period before the others; the grid and the dialog's time inputs now run 08:00–23:00. The "Добавить" row books the first period (08:00–11:00).
