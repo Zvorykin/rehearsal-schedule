@@ -5,7 +5,8 @@ Written 2026-12-18. Background and the options we rejected are in [FINDINGS.md](
 ## Decision
 
 - **Backend:** one Google Calendar, `Rehearsal room`, owned by the **personal** Google account (not the work account).
-- **Frontend:** a Google Apps Script web app owned by the same personal account. It shows a week view, and each band can create, move and delete only its own slots.
+- **API:** a Google Apps Script web app owned by the same personal account. It enforces all rules: each band can create, move and delete only its own slots.
+- **Frontend:** a static page (`docs/index.html`) on GitHub Pages, <https://zvorykin.github.io/rehearsal-schedule/>, repository `Zvorykin/rehearsal-schedule` (public). It shows the week view and calls the API.
 - **Development:** code lives in this folder and is pushed to Apps Script with `clasp`. Claude edits and pushes; the owner authorizes and deploys in the browser where Google requires a human.
 
 Trade-off of using the personal account instead of a dedicated room account: the calendar and the script are tied to that person. If they leave the room or lose the account, the schedule goes with it. Consumer accounts cannot transfer calendar ownership, so moving later means recreating the calendar and the script under the new owner. The script makes this cheap (no data except calendar events), so this is acceptable for now.
@@ -13,12 +14,12 @@ Trade-off of using the personal account instead of a dedicated room account: the
 ## Architecture
 
 ```
-Browser (band's secret link)                  Apps Script (runs as owner)            Google Calendar
-index.html + FullCalendar (CDN)  --fetch POST /exec-->  Code.gs  --Advanced Calendar service-->  "Rehearsal room"
+GitHub Pages (band's secret link)             Apps Script (runs as owner)            Google Calendar
+docs/index.html + FullCalendar   --fetch POST /exec-->  Code.js  --Advanced Calendar service-->  "Rehearsal room"
 ```
 
 - Deployment: **Execute as: Me**, **Who has access: Anyone**. Visitors need no Google account and no calendar rights. The script makes every change as the owner.
-- Identity: one secret link per band, `.../exec?band=<token>`. A link without a valid token opens the view read-only. An admin token can edit every band's slots.
+- Identity: one secret link per band, `https://zvorykin.github.io/rehearsal-schedule/?band=<token>`. The page sets `referrer` to `no-referrer`, so the token does not leak to other sites. A link without a valid token opens the view read-only. An admin token can edit every band's slots.
 - Every write goes through the server, which checks the band token, ownership and overlaps. The browser is never trusted.
 
 ### Files
@@ -26,8 +27,8 @@ index.html + FullCalendar (CDN)  --fetch POST /exec-->  Code.gs  --Advanced Cale
 | File | Purpose |
 |---|---|
 | `appsscript.json` | Manifest: time zone, Advanced Calendar service, OAuth scopes, web app settings |
-| `Code.gs` | `doGet`, the API functions called from the page, the rule checks, `setup()` |
-| `index.html` | Page: FullCalendar week view, band colors, create/move/delete dialogs |
+| `src/Code.js` | `doPost` JSON API, the rule checks, `setup()` |
+| `docs/index.html` | Page on GitHub Pages: FullCalendar week view, band colors, create/move/delete dialogs |
 | `.clasp.json` | Script ID for `clasp` (safe to commit) |
 
 ### Configuration (Script Properties, set by `setup()`)
@@ -46,7 +47,7 @@ Tokens are generated with `Utilities.getUuid()`. Rotating a leaked token means c
 
 ### Server API (JSON over `fetch` POST to `/exec`, handled by `doPost`)
 
-The page does not use `google.script.run`: it fails when the browser is signed in to several Google accounts (confirmed 2026-12-18). A cross-origin `fetch` carries no Google cookies, so it always runs as the owner. The body is plain text (`{"action": ..., "token": ..., ...}`), which keeps the request free of a CORS preflight that Apps Script cannot answer.
+The page is not served by Apps Script. With several Google accounts signed in, Google redirects `script.google.com/macros/s/...` to `/macros/u/N/s/...` and shows "Unable to open the file"; `google.script.run` fails the same way (both confirmed 2026-12-18). A cross-origin `fetch` carries no Google cookies, so it always runs as the owner. The body is plain text (`{"action": ..., "token": ..., ...}`), which keeps the request free of a CORS preflight that Apps Script cannot answer.
 
 | Function | Rule |
 |---|---|
@@ -62,14 +63,14 @@ The page does not use `google.script.run`: it fails when the browser is signed i
 ## Status
 
 - Apps Script project: `Rehearsal room 338` (an existing empty project in the personal account), script ID in `.clasp.json`. Sources are in `src/`.
-- 2026-12-18: phases 1 and 2 code pushed (`setup()`, `doGet`, `listSlots`, read-only week view). `setup()` run, web app deployed.
-- Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the URL and band links stay the same.
+- 2026-12-18: phases 1 and 2 code pushed (`setup()`, `doGet`, `listSlots`, read-only week view). `setup()` run, web app deployed. Page moved to GitHub Pages; Apps Script now serves only the API (`doGet` removed).
+- Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases
 
 Each phase ends with a deployed version that works.
 
-1. **Skeleton.** `clasp create`, manifest, `setup()` creates the calendar and band config, `doGet` serves a page. Owner runs `setup()` once in the editor to grant permissions.
+1. **Skeleton.** `clasp create`, manifest, `setup()` creates the calendar and band config, `doPost` answers API calls. Owner runs `setup()` once in the editor to grant permissions.
    - Done when: the calendar exists in the owner's Google Calendar and the web app URL opens.
 2. **Read-only view.** `listSlots`, FullCalendar week view with band colors, previous and next week navigation.
    - Done when: events added by hand in Google Calendar appear in the web app.
