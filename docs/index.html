@@ -13,7 +13,7 @@
       [hidden] { display: none !important; }
       header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 8px; }
       #who { font-weight: 600; }
-      #status { color: #555; }
+      #status, #loading { color: #555; }
       #legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 8px; font-size: 14px; }
       #legend span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 4px; border-radius: 2px; background: var(--color); }
       #error, #slot-error, #bands-error { color: #b71c1c; margin: 0 0 8px; }
@@ -51,6 +51,7 @@
       <span id="who"></span>
       <button type="button" id="bands-open" hidden>Группы</button>
       <span id="status" aria-live="polite"></span>
+      <span id="loading" hidden>Загрузка…</span>
     </header>
     <div id="legend"></div>
     <div id="error" role="alert"></div>
@@ -131,12 +132,28 @@
       const pad = n => String(n).padStart(2, '0');
       const dateValue = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
       const timeValue = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
+      const shiftDays = (date, days) => { const d = new Date(date); d.setDate(d.getDate() + days); return d; };
+
+      // Each Apps Script call takes 1.5–5 s, so slot lists are cached per visible range for a short
+      // time, and the week view prefetches the previous and next week. Own changes clear the cache.
+      const CACHE_MS = 2 * 60 * 1000;
+      const slotCache = new Map(); // "from|to" -> { time, request }
+
+      function fetchSlots(from, to) {
+        const key = from + '|' + to;
+        const hit = slotCache.get(key);
+        if (hit && Date.now() - hit.time < CACHE_MS) return hit.request;
+        const request = api('listSlots', { from, to });
+        slotCache.set(key, { time: Date.now(), request });
+        request.catch(() => slotCache.delete(key));
+        return request;
+      }
 
       async function main() {
-        const { me, bands } = await api('whoami');
+        // whoami and the first slot list load in parallel: the calendar is drawn before whoami answers.
+        const whoami = api('whoami');
+        let me = null; // set when whoami answers; null means view only
 
-        $('who').textContent = me ? 'Бронирование: ' + me.name : 'Только просмотр. Чтобы бронировать, откройте ссылку своей группы.';
-        document.body.classList.toggle('can-book', !!me);
         function renderBands(list) {
           $('legend').replaceChildren(...list.map(band => {
             const item = document.createElement('span');
@@ -146,22 +163,9 @@
           }));
           $('slot-band').replaceChildren(...list.map(band => new Option(band.name, band.id)));
         }
-        renderBands(bands);
         for (const id of ['slot-start', 'slot-end']) {
           $(id).min = PERIODS.first;
           $(id).max = PERIODS.last;
-        }
-
-        if (me && me.admin) {
-          $('bands-open').hidden = false;
-          $('bands-open').addEventListener('click', openBands);
-          $('bands-close').addEventListener('click', () => $('bands-dialog').close());
-          $('band-form').addEventListener('submit', async e => {
-            e.preventDefault();
-            if (await changeBands('addBand', { name: $('band-name').value, color: $('band-color').value })) {
-              $('band-name').value = '';
-            }
-          });
         }
 
         async function openBands() {
@@ -186,7 +190,7 @@
             const view = await api(action, args);
             renderBandAdmin(view);
             renderBands(view.bands);
-            calendar.refetchEvents();
+            reload();
             return true;
           } catch (err) {
             $('bands-error').textContent = err.message;
@@ -285,7 +289,7 @@
           try {
             await api(action, args);
             $('slot-dialog').close();
-            calendar.refetchEvents();
+            reload();
           } catch (err) {
             $('slot-error').textContent = err.message;
           } finally {
@@ -325,7 +329,7 @@
           initialView: 'timeGridWeek',
           locale: 'ru',
           firstDay: 1,
-          allDayContent: me ? 'Добавить' : 'Весь день',
+          allDayContent: 'Весь день',
           views: {
             // Week view headers: weekday and day of month only ("пн 14").
             timeGridWeek: {
@@ -347,8 +351,19 @@
           eventLongPressDelay: 300,
           eventAllow: info => !info.allDay,
 
+          loading: isLoading => { $('loading').hidden = !isLoading; },
+
           events: (info, success, failure) => {
-            api('listSlots', { from: info.startStr, to: info.endStr })
+            fetchSlots(info.startStr, info.endStr)
+              .then(slots => {
+                if (calendar.view.type === 'timeGridWeek') {
+                  for (const days of [7, -7]) {
+                    fetchSlots(calendar.formatIso(shiftDays(info.start, days)), calendar.formatIso(shiftDays(info.end, days)))
+                      .catch(() => {}); // a failed prefetch is retried when the week is opened
+                  }
+                }
+                return slots;
+              })
               .then(slots => success(slots.map(slot => ({
                 id: slot.id,
                 title: slot.title,
@@ -386,6 +401,7 @@
             $('error').textContent = '';
             try {
               await api('moveSlot', { eventId: event.id, start: event.start.toISOString(), end: event.end.toISOString() });
+              slotCache.clear(); // the screen is already right; other cached weeks may hold this slot
             } catch (err) {
               $('error').textContent = err.message;
               info.revert();
@@ -395,6 +411,30 @@
           },
         });
         calendar.render();
+
+        function reload() {
+          slotCache.clear();
+          calendar.refetchEvents();
+        }
+
+        const info = await whoami;
+        me = info.me;
+        $('who').textContent = me ? 'Бронирование: ' + me.name : 'Только просмотр. Чтобы бронировать, откройте ссылку своей группы.';
+        document.body.classList.toggle('can-book', !!me);
+        calendar.setOption('allDayContent', me ? 'Добавить' : 'Весь день');
+        renderBands(info.bands);
+
+        if (me && me.admin) {
+          $('bands-open').hidden = false;
+          $('bands-open').addEventListener('click', openBands);
+          $('bands-close').addEventListener('click', () => $('bands-dialog').close());
+          $('band-form').addEventListener('submit', async e => {
+            e.preventDefault();
+            if (await changeBands('addBand', { name: $('band-name').value, color: $('band-color').value })) {
+              $('band-name').value = '';
+            }
+          });
+        }
       }
 
       main().catch(err => { $('error').textContent = err.message; });
