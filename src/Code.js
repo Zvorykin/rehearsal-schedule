@@ -1,11 +1,13 @@
 /**
- * Rehearsal room schedule: Apps Script web app on top of one Google Calendar.
+ * Rehearsal room schedule: Apps Script web app on top of Google Calendar.
+ * Each band has its own calendar, so the owner can share it with the band's members;
+ * the main calendar holds everything else (e.g. "room closed", bookings of deleted bands).
  * See IMPLEMENTATION_PLAN.md in the repository.
  *
  * Script Properties:
- *   CALENDAR_ID  ID of the "Rehearsal room" calendar (created by setup())
+ *   CALENDAR_ID  ID of the main "Rehearsal room" calendar (created by setup())
  *   ADMIN_TOKEN  token of the owner's edit-everything link (created by setup())
- *   BAND_LIST    JSON [{id, name, color, token}]; the admin manages bands from the page
+ *   BAND_LIST    JSON [{id, name, color, token, calendarId}]; the admin manages bands from the page
  *                ("Группы" dialog). The token is the secret in the band's link.
  */
 
@@ -13,7 +15,11 @@ const CALENDAR_NAME = 'Rehearsal room';
 const PAGE_URL = 'https://zvorykin.github.io/rehearsal-schedule/';
 const UNTAGGED_COLOR = '#455a64';
 
-/** Run once from the editor. Safe to run again: it only fills in what is missing, and prints every link. */
+/**
+ * Run once from the editor. Safe to run again: it only fills in what is missing, and prints every link.
+ * It also gives every band its own calendar and moves the band's bookings there from the main
+ * calendar (bookings made before bands had calendars carry a private `band` property).
+ */
 function setup() {
   const props = PropertiesService.getScriptProperties();
 
@@ -27,11 +33,15 @@ function setup() {
   if (!props.getProperty('ADMIN_TOKEN')) {
     props.setProperty('ADMIN_TOKEN', Utilities.getUuid());
   }
+  changeBands(bands => bands.forEach(band => {
+    if (!band.calendarId) createBandCalendar(band);
+    moveEvents(getCalendarId(), band.calendarId, { privateExtendedProperty: 'band=' + band.id });
+  }));
 
-  Logger.log('Calendar: %s', props.getProperty('CALENDAR_ID'));
+  Logger.log('Main calendar: %s', props.getProperty('CALENDAR_ID'));
   Logger.log('Links (secret, one per band):');
   Logger.log('  Admin: %s?band=%s', PAGE_URL, props.getProperty('ADMIN_TOKEN'));
-  getBands().forEach(band => Logger.log('  %s: %s?band=%s', band.name, PAGE_URL, band.token));
+  getBands().forEach(band => Logger.log('  %s: %s?band=%s (calendar %s)', band.name, PAGE_URL, band.token, band.calendarId));
 }
 
 /**
@@ -79,7 +89,8 @@ function whoami({ token }) {
 /*
  * Band management, admin only ("Группы" dialog). Each call returns the admin view:
  * the view-only link and every band with its secret link.
- * Deleting a band keeps its bookings in the calendar: they show grey and only the admin can edit them.
+ * Deleting a band moves its bookings to the main calendar, where they show grey and only the admin
+ * can edit them, then deletes the band's calendar.
  */
 function listBands({ token }) {
   requireAdmin(token);
@@ -89,8 +100,9 @@ function listBands({ token }) {
 function addBand({ token, name, color }) {
   requireAdmin(token);
   return changeBands(bands => {
-    const cleanName = checkBand(bands, null, name, color);
-    bands.push({ id: Utilities.getUuid().slice(0, 8), name: cleanName, color, token: Utilities.getUuid() });
+    const band = { id: Utilities.getUuid().slice(0, 8), name: checkBand(bands, null, name, color), color, token: Utilities.getUuid() };
+    createBandCalendar(band);
+    bands.push(band);
   });
 }
 
@@ -101,13 +113,62 @@ function updateBand({ token, bandId, name, color }) {
     const band = findBand(bands, bandId);
     band.name = checkBand(bands, bandId, name, color);
     band.color = color;
+    if (band.calendarId) {
+      Calendar.Calendars.patch({ summary: bandCalendarName(band) }, band.calendarId);
+      colorBandCalendar(band);
+    }
   });
 }
 
 function deleteBand({ token, bandId }) {
   requireAdmin(token);
   return changeBands(bands => {
-    bands.splice(bands.indexOf(findBand(bands, bandId)), 1);
+    const band = findBand(bands, bandId);
+    if (band.calendarId) {
+      moveEvents(band.calendarId, getCalendarId(), {});
+      // Delete the calendar only if nothing was left behind.
+      if (!(Calendar.Events.list(band.calendarId, { maxResults: 1 }).items || []).length) {
+        Calendar.Calendars.remove(band.calendarId);
+      }
+    }
+    bands.splice(bands.indexOf(band), 1);
+  });
+}
+
+function bandCalendarName(band) {
+  return 'Репетиции: ' + band.name;
+}
+
+/** Creates the band's calendar and stores its ID in `band.calendarId`. */
+function createBandCalendar(band) {
+  band.calendarId = Calendar.Calendars.insert({
+    summary: bandCalendarName(band),
+    timeZone: Session.getScriptTimeZone(),
+  }).id;
+  colorBandCalendar(band);
+}
+
+/** The band's color for the calendar in the owner's Google Calendar (members pick their own). */
+function colorBandCalendar(band) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(band.color.slice(i, i + 2), 16));
+  const foregroundColor = 0.299 * r + 0.587 * g + 0.114 * b > 160 ? '#000000' : '#ffffff';
+  Calendar.CalendarList.patch({ backgroundColor: band.color, foregroundColor }, band.calendarId, { colorRgbFormat: true });
+}
+
+/**
+ * Moves every event matching `filter` (past ones too) from one calendar to another.
+ * Series and single events go first; a changed occurrence of a series normally travels with
+ * its series, so a failed move of one is ignored.
+ */
+function moveEvents(fromId, toId, filter) {
+  const events = listAll(fromId, filter);
+  events.sort((a, b) => Number(!!a.recurringEventId) - Number(!!b.recurringEventId));
+  events.forEach(event => {
+    try {
+      Calendar.Events.move(fromId, event.id, toId);
+    } catch (err) {
+      if (!event.recurringEventId) throw err;
+    }
   });
 }
 
@@ -162,18 +223,20 @@ function checkBand(bands, exceptId, name, color) {
  */
 function listSlots({ token, from, to }) {
   const caller = resolveCaller(token);
-  const bands = getBands();
-  const untilBySeries = {};
-  return listEvents(parseTime(from), parseTime(to)).map(event => {
-    const slot = toSlot(event, caller, bands);
-    if (event.recurringEventId && slot.editable) {
-      if (!(event.recurringEventId in untilBySeries)) {
-        untilBySeries[event.recurringEventId] = untilOf(Calendar.Events.get(getCalendarId(), event.recurringEventId));
+  const range = { timeMin: parseTime(from).toISOString(), timeMax: parseTime(to).toISOString(), singleEvents: true };
+  return getCalendars().flatMap(cal => {
+    const untilBySeries = {};
+    return listAll(cal.id, range).map(event => {
+      const slot = toSlot(event, caller, cal);
+      if (event.recurringEventId && slot.editable) {
+        if (!(event.recurringEventId in untilBySeries)) {
+          untilBySeries[event.recurringEventId] = untilOf(Calendar.Events.get(cal.id, event.recurringEventId));
+        }
+        slot.seriesId = event.recurringEventId;
+        slot.until = untilBySeries[event.recurringEventId];
       }
-      slot.seriesId = event.recurringEventId;
-      slot.until = untilBySeries[event.recurringEventId];
-    }
-    return slot;
+      return slot;
+    });
   });
 }
 
@@ -183,16 +246,17 @@ function listSlots({ token, from, to }) {
  */
 function createSlot({ token, start, end, bandId, until }) {
   const caller = requireCaller(token);
-  const band = getBands().find(b => b.id === (caller.admin ? bandId : caller.bandId));
-  if (!band) throw new Error('Выберите группу.');
+  const cal = getCalendars().find(c => c.band && c.band.id === (caller.admin ? bandId : caller.bandId));
+  if (!cal) throw new Error('Выберите группу.');
   const range = parseRange(start, end, caller);
 
   // Overlaps between bands are allowed (changeovers, shared sessions), so no free-time check.
-  const event = Calendar.Events.insert(Object.assign({
-    summary: band.name,
-    extendedProperties: { private: { band: band.id } },
-  }, times(range), until ? { recurrence: [weeklyRule(range, until)] } : {}), getCalendarId());
-  return toSlot(event, caller, getBands());
+  const event = Calendar.Events.insert(Object.assign(
+    { summary: cal.band.name },
+    times(range),
+    until ? { recurrence: [weeklyRule(range, until)] } : {},
+  ), cal.id);
+  return toSlot(event, caller, cal);
 }
 
 /**
@@ -202,31 +266,30 @@ function createSlot({ token, start, end, bandId, until }) {
  */
 function moveSlot({ token, eventId, start, end, scope, until }) {
   const caller = requireCaller(token);
-  const event = getEditableEvent(caller, eventId);
+  const { cal, event } = getEditableEvent(caller, eventId);
   const range = parseRange(start, end, caller);
 
   if (scope === 'following') {
-    const series = getSeries(event);
+    const series = getSeries(cal, event);
     // Create the new series first: if ending the old one fails, a duplicate is visible, nothing is lost.
     const created = Calendar.Events.insert(Object.assign({
       summary: series.summary,
-      extendedProperties: series.extendedProperties,
       recurrence: [weeklyRule(range, until)],
-    }, times(range)), getCalendarId());
-    endSeriesBefore(series, event);
-    return toSlot(created, caller, getBands());
+    }, times(range)), cal.id);
+    endSeriesBefore(cal, series, event);
+    return toSlot(created, caller, cal);
   }
-  const patched = Calendar.Events.patch(times(range), getCalendarId(), event.id);
-  return toSlot(patched, caller, getBands());
+  const patched = Calendar.Events.patch(times(range), cal.id, event.id);
+  return toSlot(patched, caller, cal);
 }
 
 /** Deletes one event; for a series occurrence with scope "following", also every later one. */
 function deleteSlot({ token, eventId, scope }) {
   const caller = requireCaller(token);
-  const event = getEditableEvent(caller, eventId);
-  if (scope === 'following') endSeriesBefore(getSeries(event), event);
-  else Calendar.Events.remove(getCalendarId(), event.id);
-  return { id: event.id };
+  const { cal, event } = getEditableEvent(caller, eventId);
+  if (scope === 'following') endSeriesBefore(cal, getSeries(cal, event), event);
+  else Calendar.Events.remove(cal.id, event.id);
+  return { id: slotId(cal, event) };
 }
 
 function times(range) {
@@ -259,16 +322,16 @@ function untilOf(series) {
   return y + '-' + mo + '-' + d + 'T' + h + ':' + mi + ':' + sec + 'Z';
 }
 
-function getSeries(occurrence) {
+function getSeries(cal, occurrence) {
   if (!occurrence.recurringEventId) throw new Error('Эта бронь не повторяется.');
-  return Calendar.Events.get(getCalendarId(), occurrence.recurringEventId);
+  return Calendar.Events.get(cal.id, occurrence.recurringEventId);
 }
 
 /** Makes `series` stop before `occurrence`; removes it if that leaves no occurrences. */
-function endSeriesBefore(series, occurrence) {
+function endSeriesBefore(cal, series, occurrence) {
   const cut = new Date(occurrence.originalStartTime.dateTime);
   if (cut <= new Date(series.start.dateTime)) {
-    Calendar.Events.remove(getCalendarId(), series.id);
+    Calendar.Events.remove(cal.id, series.id);
     return;
   }
   const until = 'UNTIL=' + utcStamp(new Date(cut.getTime() - 1000));
@@ -277,50 +340,51 @@ function endSeriesBefore(series, occurrence) {
     const parts = line.slice('RRULE:'.length).split(';').filter(part => !/^(UNTIL|COUNT)=/.test(part));
     return 'RRULE:' + parts.concat(until).join(';');
   });
-  Calendar.Events.patch({ recurrence }, getCalendarId(), series.id);
+  Calendar.Events.patch({ recurrence }, cal.id, series.id);
 }
 
-function toSlot(event, caller, bands) {
-  const bandId = bandOf(event);
-  const band = bands.find(b => b.id === bandId);
+/** The page's ID of an event: calendar key and event ID, unique across calendars. */
+function slotId(cal, event) {
+  return cal.key + '/' + event.id;
+}
+
+function toSlot(event, caller, cal) {
+  const band = cal.band;
   const allDay = !event.start.dateTime;
   return {
-    id: event.id,
+    id: slotId(cal, event),
     title: band ? band.name : event.summary || 'Занято',
     start: event.start.dateTime || event.start.date,
     end: event.end.dateTime || event.end.date,
     allDay,
     color: band ? band.color : UNTAGGED_COLOR,
     // All-day events (e.g. "room closed") are edited in Google Calendar only.
-    editable: !allDay && canEdit(caller, bandId),
+    editable: !allDay && canEdit(caller, band && band.id),
   };
 }
 
-function listEvents(from, to) {
+/** Every event of a calendar that matches `params`, across pages. */
+function listAll(calendarId, params) {
   const events = [];
   let pageToken;
   do {
-    const page = Calendar.Events.list(getCalendarId(), {
-      timeMin: from.toISOString(),
-      timeMax: to.toISOString(),
-      singleEvents: true,
-      orderBy: 'startTime',
-      maxResults: 250,
-      pageToken: pageToken,
-    });
+    const page = Calendar.Events.list(calendarId, Object.assign({ maxResults: 2500, pageToken }, params));
     events.push(...(page.items || []));
     pageToken = page.nextPageToken;
   } while (pageToken);
   return events;
 }
 
-function getEditableEvent(caller, eventId) {
-  if (typeof eventId !== 'string' || !eventId) throw new Error('Не указана бронь.');
-  const event = Calendar.Events.get(getCalendarId(), eventId);
+/** Resolves a page slot ID to its calendar and event, and checks the caller may change it. */
+function getEditableEvent(caller, id) {
+  const match = typeof id === 'string' && id.match(/^([^/]+)\/(.+)$/);
+  const cal = match && getCalendars().find(c => c.key === match[1]);
+  if (!cal) throw new Error('Не указана бронь. Обновите страницу.');
+  if (!canEdit(caller, cal.band && cal.band.id)) throw new Error('Можно менять только брони своей группы.');
+  const event = Calendar.Events.get(cal.id, match[2]);
   if (event.status === 'cancelled') throw new Error('Этой брони больше нет. Обновите страницу.');
   if (!event.start.dateTime) throw new Error('События на весь день меняются только в Google Календаре.');
-  if (!canEdit(caller, bandOf(event))) throw new Error('Можно менять только брони своей группы.');
-  return event;
+  return { cal, event };
 }
 
 function parseTime(value) {
@@ -364,13 +428,17 @@ function canEdit(caller, bandId) {
   return !!caller && (caller.admin === true || (!!bandId && caller.bandId === bandId));
 }
 
-function bandOf(event) {
-  const props = event.extendedProperties && event.extendedProperties.private;
-  return props ? props.band : undefined;
-}
-
 function getBands() {
   return JSON.parse(PropertiesService.getScriptProperties().getProperty('BAND_LIST') || '[]');
+}
+
+/**
+ * Calendars the page shows: the main one (key "main", no band) and one per band (key = band ID).
+ * Bands without a calendar yet (before setup() runs) are left out.
+ */
+function getCalendars() {
+  return [{ key: 'main', id: getCalendarId(), band: null }].concat(
+    getBands().filter(band => band.calendarId).map(band => ({ key: band.id, id: band.calendarId, band })));
 }
 
 function getCalendarId() {

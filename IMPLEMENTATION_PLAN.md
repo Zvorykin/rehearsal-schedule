@@ -4,7 +4,7 @@ Written 2026-12-18. Background and the options we rejected are in [FINDINGS.md](
 
 ## Decision
 
-- **Backend:** one Google Calendar, `Rehearsal room`, owned by the **personal** Google account (not the work account).
+- **Backend:** Google Calendar, owned by the **personal** Google account (not the work account): one calendar per band (`Репетиции: <band>`), which the owner shares read-only with the band's members, plus the main `Rehearsal room` calendar for everything else.
 - **API:** a Google Apps Script web app owned by the same personal account. It enforces all rules: each band can create, move and delete only its own slots.
 - **Frontend:** a static page (`docs/index.html`) on GitHub Pages, <https://zvorykin.github.io/rehearsal-schedule/>, repository `Zvorykin/rehearsal-schedule` (public). It shows the week view and calls the API.
 - **Development:** code lives in this folder and is pushed to Apps Script with `clasp`. Claude edits and pushes; the owner authorizes and deploys in the browser where Google requires a human.
@@ -33,8 +33,8 @@ docs/index.html + FullCalendar   --fetch POST /exec-->  Code.js  --Advanced Cale
 
 ### Configuration (Script Properties, set by `setup()`)
 
-- `CALENDAR_ID`: ID of the `Rehearsal room` calendar. `setup()` creates the calendar if the property is empty.
-- `BAND_LIST`: JSON `[{id, name, color, token}]`. The admin manages bands from the page ("Группы" dialog): add, rename, recolor, delete, copy links. Renaming keeps the link. Deleting a band disables its link and keeps its bookings in the calendar (grey, admin-only); Google Calendar event titles keep the name they were created with. (Until 2026-12-18 bands were in `bands.json`; migrated with their tokens.)
+- `CALENDAR_ID`: ID of the main `Rehearsal room` calendar (events without a band: room closed, bookings of deleted bands). `setup()` creates it if the property is empty.
+- `BAND_LIST`: JSON `[{id, name, color, token, calendarId}]`. The admin manages bands from the page ("Группы" dialog): add, rename, recolor, delete, copy links. Renaming keeps the link. Adding a band creates its calendar; renaming or recoloring also renames the calendar and recolors it in the owner's calendar list. Deleting a band disables its link, moves its bookings to the main calendar (grey, admin-only) and deletes its calendar. Google Calendar event titles keep the name they were created with. (Until 2026-12-18 bands were in `bands.json`; migrated with their tokens.)
 - `ADMIN_TOKEN`: random token for the owner's link.
 
 Tokens are generated with `Utilities.getUuid()`. Rotating a leaked token means changing it in Script Properties and sending the band the new link.
@@ -42,7 +42,8 @@ Tokens are generated with `Utilities.getUuid()`. Rotating a leaked token means c
 ### Data model
 
 - One calendar event (or recurring series) per slot.
-- Band tag: private extended property `band=<id>` on the event. The summary is `<Band name>`, and the color comes from `BANDS`, so the calendar also reads well in ordinary calendar apps.
+- The band is the calendar the event is in. The summary is `<Band name>`; the page's color comes from `BAND_LIST`. The page's slot ID is `<calendar key>/<event id>`, where the key is the band ID or `main`.
+- Until 2026-12-21 all bookings were in the main calendar, tagged with the private extended property `band=<id>`; `setup()` moves tagged events to their band's calendar (`events.move`, series with their changed occurrences).
 - Calendar access goes through the Advanced Calendar service (Calendar API v3), not `CalendarApp`, because the API handles single occurrences of a recurring series correctly (`instances`, patch by instance ID) and supports extended properties.
 
 ### Server API (JSON over `fetch` POST to `/exec`, handled by `doPost`)
@@ -74,6 +75,7 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 - 2026-12-18: modern restyle (card calendar, light grid with striped periods, rounded bookings with a band-color strip, soft buttons, pill legend, blurred dialog backdrop) with a dark theme; the header button switches Авто/Светлая/Тёмная and is remembered in localStorage.
 - 2026-12-18: narrow bookings (under 110px, e.g. side by side) show the band name first and the time below it, wrapped if needed.
 - 2026-12-18: phones (up to 600px wide) get "День" and "3 дня" views (3 days by default) instead of the week, short period labels ("08–11"), and the toolbar title on its own line.
+- 2026-12-21: one Google calendar per band, so members can see their band's rehearsals in their own Google Calendar (owner shares it read-only). The page still shows all calendars together; each load reads one more calendar per band (about 0.2–0.4 s each, sequential). Migration: run `setup()` once in the editor, then deploy.
 - Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases
