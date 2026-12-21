@@ -4,7 +4,7 @@ Written 2026-12-18. Background and the options we rejected are in [FINDINGS.md](
 
 ## Decision
 
-- **Backend:** Google Calendar, owned by the **personal** Google account (not the work account): one calendar per band (`Репетиции: <band>`), which the owner shares read-only with the band's members, plus the main `Rehearsal room` calendar for everything else.
+- **Backend:** Google Calendar, owned by the **personal** Google account (not the work account): one calendar per band (`Репетиции: <band>`) plus the main `Rehearsal room` calendar for everything else. All calendars are public read-only (ACL `default` reader), so anyone can subscribe; only the page, with a band's secret link, changes bookings.
 - **API:** a Google Apps Script web app owned by the same personal account. It enforces all rules: each band can create, move and delete only its own slots.
 - **Frontend:** a static page (`docs/index.html`) on GitHub Pages, <https://zvorykin.github.io/rehearsal-schedule/>, repository `Zvorykin/rehearsal-schedule` (public). It shows the week view and calls the API.
 - **Development:** code lives in this folder and is pushed to Apps Script with `clasp`. Claude edits and pushes; the owner authorizes and deploys in the browser where Google requires a human.
@@ -75,7 +75,7 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 - 2026-12-18: modern restyle (card calendar, light grid with striped periods, rounded bookings with a band-color strip, soft buttons, pill legend, blurred dialog backdrop) with a dark theme; the header button switches Авто/Светлая/Тёмная and is remembered in localStorage.
 - 2026-12-18: narrow bookings (under 110px, e.g. side by side) show the band name first and the time below it, wrapped if needed.
 - 2026-12-18: phones (up to 600px wide) get "День" and "3 дня" views (3 days by default) instead of the week, short period labels ("08–11"), and the toolbar title on its own line.
-- 2026-12-21: one Google calendar per band, so members can see their band's rehearsals in their own Google Calendar (owner shares it read-only). The page still shows all calendars together; each load reads one more calendar per band (about 0.2–0.4 s each, sequential). Migration: run `setup()` once in the editor, then deploy.
+- 2026-12-21: one Google calendar per band, public read-only, so anyone can see a band's rehearsals in their own calendar app; the "Календари" dialog (for everyone) has an "add to Google Calendar" link and an iCal address per calendar. The page still shows all calendars together; each load reads one more calendar per band (about 0.2–0.4 s each, sequential). Migration: run `setup()` once in the editor, then deploy.
 - Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases

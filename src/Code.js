@@ -1,7 +1,8 @@
 /**
  * Rehearsal room schedule: Apps Script web app on top of Google Calendar.
- * Each band has its own calendar, so the owner can share it with the band's members;
- * the main calendar holds everything else (e.g. "room closed", bookings of deleted bands).
+ * Each band has its own calendar; the main calendar holds everything else (e.g. "room closed",
+ * bookings of deleted bands). All calendars are public read-only, so anyone can subscribe to them;
+ * changes go only through this script, which checks the band's secret link.
  * See IMPLEMENTATION_PLAN.md in the repository.
  *
  * Script Properties:
@@ -33,8 +34,10 @@ function setup() {
   if (!props.getProperty('ADMIN_TOKEN')) {
     props.setProperty('ADMIN_TOKEN', Utilities.getUuid());
   }
+  makePublic(getCalendarId());
   changeBands(bands => bands.forEach(band => {
     if (!band.calendarId) createBandCalendar(band);
+    makePublic(band.calendarId);
     moveEvents(getCalendarId(), band.calendarId, { privateExtendedProperty: 'band=' + band.id });
   }));
 
@@ -76,14 +79,18 @@ function doPost(e) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-/** Who the link belongs to, and the band list for the legend. Never returns tokens. */
+/** Who the link belongs to, the band list for the legend, and the public calendar IDs. Never returns tokens. */
 function whoami({ token }) {
   const caller = resolveCaller(token);
   const bands = getBands();
   let me = null;
   if (caller && caller.admin) me = { admin: true, name: 'Администратор' };
   else if (caller) me = { bandId: caller.bandId, name: bands.find(b => b.id === caller.bandId).name };
-  return { me, bands: bands.map(({ id, name, color }) => ({ id, name, color })) };
+  return {
+    me,
+    calendarId: getCalendarId(),
+    bands: bands.map(({ id, name, color, calendarId }) => ({ id, name, color, calendarId })),
+  };
 }
 
 /*
@@ -145,7 +152,13 @@ function createBandCalendar(band) {
     summary: bandCalendarName(band),
     timeZone: Session.getScriptTimeZone(),
   }).id;
+  makePublic(band.calendarId);
   colorBandCalendar(band);
+}
+
+/** Anyone may see the calendar's events (subscribe in Google Calendar or by iCal); only the owner may change it. */
+function makePublic(calendarId) {
+  Calendar.Acl.insert({ role: 'reader', scope: { type: 'default' } }, calendarId);
 }
 
 /** The band's color for the calendar in the owner's Google Calendar (members pick their own). */
@@ -179,6 +192,7 @@ function adminView(bands) {
       id: band.id,
       name: band.name,
       color: band.color,
+      calendarId: band.calendarId,
       url: PAGE_URL + '?band=' + encodeURIComponent(band.token),
     })),
   };
