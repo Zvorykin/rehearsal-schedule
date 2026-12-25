@@ -176,7 +176,7 @@
   <body>
     <header>
       <span id="who"></span>
-      <button type="button" id="calendar-open" hidden>Календарь группы</button>
+      <span id="my-calendar" hidden></span>
       <button type="button" id="bands-open" hidden>Группы</button>
       <span id="status" aria-live="polite"></span>
       <span id="loading" hidden>Загрузка…</span>
@@ -206,13 +206,6 @@
           <button type="submit" id="slot-save" class="primary">Сохранить</button>
         </div>
       </form>
-    </dialog>
-
-    <dialog id="calendar-dialog" aria-labelledby="calendar-title">
-      <h2 id="calendar-title"></h2>
-      <p class="hint">Репетиции группы можно смотреть в своём календаре: добавьте его в Google Календарь или скопируйте ссылку iCal для другого приложения календаря. Бронировать можно только на этой странице.</p>
-      <div id="calendar-links"></div>
-      <div class="buttons"><button type="button" id="calendar-close">Закрыть</button></div>
     </dialog>
 
     <dialog id="bands-dialog" aria-labelledby="bands-title">
@@ -604,12 +597,10 @@
         $('who').textContent = me ? 'Бронирование: ' + me.name : 'Только просмотр. Чтобы бронировать, откройте ссылку своей группы.';
         document.body.classList.toggle('can-book', !!me);
         renderBands(info.bands);
+        // A band's own calendar, to follow its rehearsals in a calendar app (booking stays on this page).
         if (me && me.calendarId) {
-          $('calendar-title').textContent = 'Календарь группы ' + me.name;
-          $('calendar-links').replaceChildren(calendarLinks(me.calendarId, me.name));
-          $('calendar-open').hidden = false;
-          $('calendar-open').addEventListener('click', () => $('calendar-dialog').showModal());
-          $('calendar-close').addEventListener('click', () => $('calendar-dialog').close());
+          $('my-calendar').replaceChildren(calendarLinks(me.calendarId, me.name));
+          $('my-calendar').hidden = false;
         }
 
         if (me && me.admin) {
