@@ -79,18 +79,20 @@ function doPost(e) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-/** Who the link belongs to, the band list for the legend, and the public calendar IDs. Never returns tokens. */
+/**
+ * Who the link belongs to and the band list for the legend. Never returns tokens.
+ * A band's link also gets its own calendar's ID; the admin gets every calendar from listBands.
+ */
 function whoami({ token }) {
   const caller = resolveCaller(token);
   const bands = getBands();
   let me = null;
   if (caller && caller.admin) me = { admin: true, name: 'Администратор' };
-  else if (caller) me = { bandId: caller.bandId, name: bands.find(b => b.id === caller.bandId).name };
-  return {
-    me,
-    calendarId: getCalendarId(),
-    bands: bands.map(({ id, name, color, calendarId }) => ({ id, name, color, calendarId })),
-  };
+  else if (caller) {
+    const band = bands.find(b => b.id === caller.bandId);
+    me = { bandId: band.id, name: band.name, calendarId: band.calendarId };
+  }
+  return { me, bands: bands.map(({ id, name, color }) => ({ id, name, color })) };
 }
 
 /*
@@ -188,6 +190,7 @@ function moveEvents(fromId, toId, filter) {
 function adminView(bands) {
   return {
     viewUrl: PAGE_URL,
+    calendarId: getCalendarId(),
     bands: bands.map(band => ({
       id: band.id,
       name: band.name,

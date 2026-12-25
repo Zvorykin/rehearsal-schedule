@@ -140,13 +140,13 @@
       #slot-delete { margin-right: auto; }
       dialog fieldset { border: none; padding: 0; margin: 0 0 8px; }
       dialog fieldset label, #slot-repeat-row { justify-content: flex-start; gap: 6px; }
-      #bands-list, #calendars-list { list-style: none; padding: 0; margin: 0 0 8px; }
-      #calendars-list li { display: grid; grid-template-columns: minmax(8em, 1fr) auto auto; gap: 8px; align-items: center; margin-bottom: 8px; }
-      #calendars-list li > span::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--color); }
+      #bands-dialog { max-width: 760px; }
+      #bands-list { list-style: none; padding: 0; margin: 0 0 8px; }
+      .calendar-links, #main-calendar { display: inline-flex; flex-wrap: wrap; gap: 8px; vertical-align: middle; }
       a.button { display: inline-block; font-size: 14px; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--btn); color: var(--text); text-decoration: none; }
       a.button:hover { background: var(--btn-hover); }
-      #bands-list li { display: grid; grid-template-columns: 3em minmax(8em, 1fr) auto auto auto; gap: 8px; align-items: center; margin-bottom: 8px; }
-      #bands-list input[type=text] { min-width: 0; }
+      #bands-list li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+      #bands-list input[type=text] { flex: 1 1 8em; min-width: 0; }
       #band-form { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
       #band-form h3 { margin: 0 0 8px; font-size: 16px; }
       /* Phones: tighter page, title on its own toolbar line, short period labels (see PHONE). */
@@ -176,7 +176,7 @@
   <body>
     <header>
       <span id="who"></span>
-      <button type="button" id="calendars-open" hidden>Календари</button>
+      <button type="button" id="calendar-open" hidden>Календарь группы</button>
       <button type="button" id="bands-open" hidden>Группы</button>
       <span id="status" aria-live="polite"></span>
       <span id="loading" hidden>Загрузка…</span>
@@ -208,18 +208,19 @@
       </form>
     </dialog>
 
-    <dialog id="calendars-dialog" aria-labelledby="calendars-title">
-      <h2 id="calendars-title">Календари</h2>
-      <p class="hint">Расписание каждой группы открыто всем: добавьте его в Google Календарь или скопируйте ссылку iCal для другого приложения календаря. Бронировать можно только на этой странице, по ссылке своей группы.</p>
-      <ul id="calendars-list"></ul>
-      <div class="buttons"><button type="button" id="calendars-close">Закрыть</button></div>
+    <dialog id="calendar-dialog" aria-labelledby="calendar-title">
+      <h2 id="calendar-title"></h2>
+      <p class="hint">Репетиции группы можно смотреть в своём календаре: добавьте его в Google Календарь или скопируйте ссылку iCal для другого приложения календаря. Бронировать можно только на этой странице.</p>
+      <div id="calendar-links"></div>
+      <div class="buttons"><button type="button" id="calendar-close">Закрыть</button></div>
     </dialog>
 
     <dialog id="bands-dialog" aria-labelledby="bands-title">
       <h2 id="bands-title">Группы</h2>
       <p class="hint">Ссылка группы работает как пароль: по ней можно менять брони группы. Отправляйте её только участникам группы. У удалённой группы ссылка перестаёт работать, а её брони остаются в календаре серыми.</p>
-      <p class="hint">У каждой группы свой Google Календарь «Репетиции: название», открытый всем для просмотра. Ссылки на него — в «Календари».</p>
+      <p class="hint">У каждой группы свой Google Календарь «Репетиции: название», открытый для просмотра всем, у кого есть ссылка. По ссылке группы участники видят только свой календарь.</p>
       <p>Ссылка только для просмотра: <span id="view-copy"></span></p>
+      <p>Общий календарь (зал закрыт и брони удалённых групп): <span id="main-calendar"></span></p>
       <ul id="bands-list"></ul>
       <p id="bands-error" role="alert"></p>
       <form id="band-form">
@@ -344,7 +345,6 @@
             const view = await api(action, args);
             renderBandAdmin(view);
             renderBands(view.bands);
-            renderCalendars(view.bands);
             reload();
             return true;
           } catch (err) {
@@ -374,30 +374,26 @@
           return el;
         }
 
-        // Public calendars: an "add to Google Calendar" link and an iCal address for other apps.
-        let mainCalendarId = null;
-        function renderCalendars(bands) {
-          const rows = bands.filter(band => band.calendarId)
-            .concat({ name: 'Общий (зал закрыт и прочее)', color: 'var(--muted)', calendarId: mainCalendarId });
-          $('calendars-list').replaceChildren(...rows.map(row => {
-            const item = document.createElement('li');
-            const name = document.createElement('span');
-            name.textContent = row.name;
-            name.style.setProperty('--color', row.color);
-            const add = document.createElement('a');
-            add.className = 'button';
-            add.href = 'https://calendar.google.com/calendar/r?cid=' + encodeURIComponent(row.calendarId);
-            add.target = '_blank';
-            add.rel = 'noopener';
-            add.textContent = 'В Google Календарь';
-            const ical = 'https://calendar.google.com/calendar/ical/' + encodeURIComponent(row.calendarId) + '/public/basic.ics';
-            item.append(name, add, copyButton(ical, row.name, 'Копировать iCal'));
-            return item;
-          }));
+        // A public calendar's "add to Google Calendar" link and iCal address (for other calendar apps).
+        function calendarLinks(calendarId, label) {
+          const links = document.createElement('span');
+          links.className = 'calendar-links';
+          if (!calendarId) return links;
+          const add = document.createElement('a');
+          add.className = 'button';
+          add.href = 'https://calendar.google.com/calendar/r?cid=' + encodeURIComponent(calendarId);
+          add.target = '_blank';
+          add.rel = 'noopener';
+          add.textContent = 'В Google Календарь';
+          add.setAttribute('aria-label', 'В Google Календарь: ' + label);
+          const ical = 'https://calendar.google.com/calendar/ical/' + encodeURIComponent(calendarId) + '/public/basic.ics';
+          links.append(add, copyButton(ical, label, 'Копировать iCal'));
+          return links;
         }
 
         function renderBandAdmin(view) {
           $('view-copy').replaceChildren(copyButton(view.viewUrl, 'только просмотр'));
+          $('main-calendar').replaceChildren(calendarLinks(view.calendarId, 'общий календарь'));
           $('bands-list').replaceChildren(...view.bands.map(band => {
             const row = document.createElement('li');
             const color = document.createElement('input');
@@ -416,7 +412,7 @@
                 changeBands('deleteBand', { bandId: band.id });
               }
             }, 'danger');
-            row.append(color, name, save, copyButton(band.url, band.name), remove);
+            row.append(color, name, save, copyButton(band.url, band.name), calendarLinks(band.calendarId, band.name), remove);
             return row;
           }));
         }
@@ -608,11 +604,13 @@
         $('who').textContent = me ? 'Бронирование: ' + me.name : 'Только просмотр. Чтобы бронировать, откройте ссылку своей группы.';
         document.body.classList.toggle('can-book', !!me);
         renderBands(info.bands);
-        mainCalendarId = info.calendarId;
-        renderCalendars(info.bands);
-        $('calendars-open').hidden = !mainCalendarId; // older API versions send no calendar IDs
-        $('calendars-open').addEventListener('click', () => $('calendars-dialog').showModal());
-        $('calendars-close').addEventListener('click', () => $('calendars-dialog').close());
+        if (me && me.calendarId) {
+          $('calendar-title').textContent = 'Календарь группы ' + me.name;
+          $('calendar-links').replaceChildren(calendarLinks(me.calendarId, me.name));
+          $('calendar-open').hidden = false;
+          $('calendar-open').addEventListener('click', () => $('calendar-dialog').showModal());
+          $('calendar-close').addEventListener('click', () => $('calendar-dialog').close());
+        }
 
         if (me && me.admin) {
           $('bands-open').hidden = false;
