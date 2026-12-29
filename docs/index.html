@@ -3,12 +3,15 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <!-- Band links carry a secret token in the query string: never send it in Referer headers. -->
+    <!-- Old band links carry a secret token in the query string: never send it in Referer headers. -->
     <meta name="referrer" content="no-referrer">
     <title>Расписание репетиций</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8E%B8%3C/text%3E%3C/svg%3E">
-    <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.22/index.global.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@fullcalendar/core@6.1.22/locales/ru.global.min.js"></script>
+    <!-- Scripts can read the secret token, so the browser runs only these exact files. New version: new hashes. -->
+    <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.22/index.global.min.js" crossorigin="anonymous"
+      integrity="sha384-a9qx08ufzJ+0qbHzdqA+GYiSayQQB5BK2YGS/HQT9cxhQm+GhiXFj1ByVXa93ZRR"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@fullcalendar/core@6.1.22/locales/ru.global.min.js" crossorigin="anonymous"
+      integrity="sha384-8CTNSdts8ARyDZbnjSiZ0wCTm87YUPq4sJDoVhH7HsFZhzvs0BJTvRl2NkWlqHDF"></script>
     <style>
       /* Colors for both themes; <html data-theme> is set by the script below before first paint. */
       :root {
@@ -231,12 +234,13 @@
 
     <dialog id="bands-dialog" aria-labelledby="bands-title">
       <h2 id="bands-title">Группы</h2>
-      <p class="hint">Ссылка группы работает как пароль: по ней можно менять брони группы. Отправляйте её только участникам группы. У удалённой группы ссылка перестаёт работать, а её брони остаются в календаре серыми.</p>
+      <p class="hint">Ссылка группы работает как пароль: по ней можно менять брони группы. Отправляйте её только участникам группы. Если ссылка попала к посторонним, создайте новую: старая перестанет работать. У удалённой группы ссылка перестаёт работать, а её брони остаются в календаре серыми.</p>
       <p class="hint">У каждой группы свой Google Календарь «Репетиции: название», открытый для просмотра всем, у кого есть ссылка. По ссылке группы участники видят только свой календарь.</p>
       <p>Ссылка только для просмотра: <span id="view-copy"></span></p>
       <p>Общий календарь (зал закрыт и брони удалённых групп): <span id="main-calendar"></span></p>
       <ul id="bands-list"></ul>
       <p id="bands-error" role="alert"></p>
+      <p id="bands-note" role="status"></p>
       <form id="band-form">
         <h3>Новая группа</h3>
         <label>Название <input id="band-name" maxlength="40" required></label>
@@ -249,7 +253,12 @@
     <script>
       // Apps Script web app deployment (src/Code.js, doPost). Redeploy to the same ID to keep this URL.
       const API_URL = 'https://script.google.com/macros/s/AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz/exec';
-      const token = new URLSearchParams(location.search).get('band') || '';
+      // The token is in the fragment (#band=...), which is never sent to the page's server.
+      // Links sent out earlier have it in the query (?band=...): move it, so reloads and bookmarks are clean.
+      const oldLinkToken = new URLSearchParams(location.search).get('band');
+      if (oldLinkToken) history.replaceState(null, '', location.pathname + '#band=' + encodeURIComponent(oldLinkToken));
+      const token = new URLSearchParams(location.hash.slice(1)).get('band') || '';
+      window.addEventListener('hashchange', () => location.reload()); // another band's link opened in this tab
       const $ = id => document.getElementById(id);
 
       // Plain-text body keeps this a "simple" CORS request (no preflight, which Apps Script cannot answer).
@@ -263,7 +272,12 @@
         } catch (err) {
           throw new Error('Нет связи с сервером. Попробуйте ещё раз.');
         }
-        const body = await res.json();
+        let body;
+        try {
+          body = await res.json();
+        } catch (err) { // Google answers with an HTML page when the script itself fails (quota, outage)
+          throw new Error('Сервер ответил ошибкой. Попробуйте ещё раз.');
+        }
         if (!body.ok) throw new Error(body.error);
         return body.data;
       }
@@ -290,19 +304,37 @@
       const timeValue = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
       const shiftDays = (date, days) => { const d = new Date(date); d.setDate(d.getDate() + days); return d; };
 
-      // Each Apps Script call takes 1.5–5 s, so slot lists are cached per visible range for a short
-      // time, and the day, 3-day and week views prefetch the range before and after. Own changes clear the cache.
+      // Each Apps Script call takes 1.5–5 s, and three weeks take as long as one day. So the day, 3-day and
+      // week views load a week more on each side, and lists are cached for a short time. Own changes clear the cache.
       const CACHE_MS = 2 * 60 * 1000;
-      const slotCache = new Map(); // "from|to" -> { time, request }
+      const SPARE_DAYS = 7;
+      let slotCache = []; // { from, to, time, request }
 
-      function fetchSlots(from, to) {
-        const key = from + '|' + to;
-        const hit = slotCache.get(key);
-        if (hit && Date.now() - hit.time < CACHE_MS) return hit.request;
-        const request = api('listSlots', { from, to });
-        slotCache.set(key, { time: Date.now(), request });
-        request.catch(() => slotCache.delete(key));
+      const cachedSlots = (from, to) => slotCache.find(entry =>
+        entry.from <= from && to <= entry.to && Date.now() - entry.time < CACHE_MS)?.request;
+
+      function loadSlots(from, to) {
+        const request = api('listSlots', { from: from.toISOString(), to: to.toISOString() });
+        const entry = { from, to, time: Date.now(), request };
+        slotCache.push(entry);
+        request.then(slots => saveSlots(from, to, slots), () => { slotCache = slotCache.filter(e => e !== entry); });
         return request;
+      }
+
+      // The list around today is also kept in the browser: the next visit shows it at once, read-only,
+      // until the server answers.
+      const SAVED_KEY = 'slots';
+
+      function saveSlots(from, to, slots) {
+        const now = new Date();
+        if (now < from || now >= to) return;
+        const shown = slots.map(({ id, title, start, end, allDay, color }) => ({ id, title, start, end, allDay, color }));
+        localStorage.setItem(SAVED_KEY, JSON.stringify({ from: from.getTime(), to: to.getTime(), slots: shown }));
+      }
+
+      function savedSlots(from, to) {
+        const saved = JSON.parse(localStorage.getItem(SAVED_KEY));
+        return saved && saved.from <= from && to <= saved.to ? saved.slots : null;
       }
 
       // Theme switcher: auto (system) -> light -> dark -> auto.
@@ -322,6 +354,9 @@
         // whoami and the first slot list load in parallel: the calendar is drawn before whoami answers.
         const whoami = api('whoami');
         let me = null; // set when whoami answers; null means view only
+        let loadedAt = Date.now(); // when the events on the screen were loaded
+        let loadError = ''; // shown until the next good load
+        let firstLoad = true;
 
         function renderBands(list) {
           $('legend').replaceChildren(...list.map(band => {
@@ -341,7 +376,7 @@
           $('bands-open').disabled = true;
           try {
             renderBandAdmin(await api('listBands'));
-            $('bands-error').textContent = '';
+            $('bands-error').textContent = $('bands-note').textContent = '';
             $('bands-dialog').showModal();
           } catch (err) {
             $('error').textContent = err.message;
@@ -350,13 +385,14 @@
           }
         }
 
-        // Runs one band change; on success redraws the dialog, the legend and the calendar colors.
-        async function changeBands(action, args) {
+        // Runs one band change; on success redraws the dialog, the legend and the calendar colors, and shows `note`.
+        async function changeBands(action, args, note = '') {
           const buttons = $('bands-dialog').querySelectorAll('button');
           buttons.forEach(button => { button.disabled = true; });
-          $('bands-error').textContent = '';
+          $('bands-error').textContent = $('bands-note').textContent = '';
           try {
             const view = await api(action, args);
+            $('bands-note').textContent = note;
             renderBandAdmin(view);
             renderBands(view.bands);
             reload();
@@ -421,12 +457,19 @@
             name.setAttribute('aria-label', 'Название: ' + band.name);
             const save = button('Сохранить', () =>
               changeBands('updateBand', { bandId: band.id, name: name.value, color: color.value }));
+            const newLink = button('Новая ссылка', () => {
+              if (confirm('Создать новую ссылку для группы «' + band.name + '»? Старая ссылка перестанет работать.')) {
+                changeBands('resetBandLink', { bandId: band.id },
+                  'Новая ссылка группы «' + band.name + '» готова. Скопируйте её и отправьте участникам.');
+              }
+            });
+            newLink.setAttribute('aria-label', 'Новая ссылка: ' + band.name);
             const remove = button('Удалить', () => {
               if (confirm('Удалить группу «' + band.name + '»? Её ссылка перестанет работать, брони останутся в календаре серыми.')) {
                 changeBands('deleteBand', { bandId: band.id });
               }
             }, 'danger');
-            row.append(color, name, save, copyButton(band.url, band.name), calendarLinks(band.calendarId, band.name), remove);
+            row.append(color, name, save, copyButton(band.url, band.name), newLink, calendarLinks(band.calendarId, band.name), remove);
             return row;
           }));
         }
@@ -457,13 +500,32 @@
           $('slot-end').value = timeValue(end);
           $('slot-repeat').checked = false;
           $('slot-form').elements['slot-scope'].value = 'this';
-          const until = isSeries() && event.extendedProps.until
-            ? new Date(event.extendedProps.until)
-            : new Date(start.getTime() + DEFAULT_REPEAT_WEEKS * 7 * 24 * HOUR);
-          $('slot-until').value = dateValue(until);
+          const defaultUntil = shiftDays(start, DEFAULT_REPEAT_WEEKS * 7);
+          $('slot-until').value = dateValue(defaultUntil);
+          $('slot-until').disabled = false;
           $('slot-error').textContent = '';
           updateRepeatFields();
           $('slot-dialog').showModal();
+          if (isSeries()) loadSeriesEnd(event, defaultUntil);
+        }
+
+        // Fills in the end date of the series; the field stays empty and disabled until the server answers.
+        async function loadSeriesEnd(event, defaultUntil) {
+          const field = $('slot-until');
+          field.value = '';
+          field.disabled = true;
+          let until = '';
+          let error = '';
+          try {
+            const end = (await api('seriesEnd', { eventId: event.id })).until;
+            until = dateValue(end ? new Date(end) : defaultUntil);
+          } catch (err) {
+            error = err.message;
+          }
+          if (editing !== event) return; // the dialog now shows another booking
+          field.value = until;
+          field.disabled = false;
+          if (error) $('slot-error').textContent = error;
         }
         $('slot-repeat').addEventListener('change', updateRepeatFields);
         $('slot-scope-row').addEventListener('change', updateRepeatFields);
@@ -496,7 +558,9 @@
           const args = { start: start.toISOString(), end: end.toISOString() };
           if (!$('slot-until-row').hidden) {
             if (!$('slot-until').value) {
-              $('slot-error').textContent = 'Выберите дату последней еженедельной брони.';
+              $('slot-error').textContent = $('slot-until').disabled
+                ? 'Дата окончания ещё загружается.'
+                : 'Выберите дату последней еженедельной брони.';
               return;
             }
             args.until = new Date($('slot-until').value + 'T23:59:59').toISOString();
@@ -511,6 +575,38 @@
           }
         });
         $('slot-cancel').addEventListener('click', () => $('slot-dialog').close());
+
+        const toEvent = slot => ({
+          id: slot.id,
+          title: slot.title,
+          start: slot.start,
+          end: slot.end,
+          allDay: slot.allDay,
+          color: slot.color,
+          textColor: textColorFor(slot.color),
+          startEditable: !!slot.editable,
+          durationEditable: false, // exact length is set in the dialog
+          canEdit: slot.editable,
+          seriesId: slot.seriesId,
+        });
+
+        function showLoadError(err) {
+          loadedAt = 0; // coming back to the page tries again
+          loadError = $('error').textContent = err.message;
+        }
+
+        // Slots of the visible range, from the cache if possible. Then loads the ranges before and after
+        // the visible one in the background, unless they are there already.
+        async function visibleSlots(start, end) {
+          const days = Math.round((end - start) / (24 * HOUR));
+          const spare = days > 7 ? 0 : SPARE_DAYS; // the month view loads only what it shows
+          const load = () => loadSlots(shiftDays(start, -spare), shiftDays(end, spare));
+          const slots = await (cachedSlots(start, end) || load());
+          if (spare && !cachedSlots(shiftDays(start, -days), shiftDays(end, days))) {
+            load().catch(() => {}); // a failed prefetch is retried when that range is opened
+          }
+          return slots;
+        }
 
         const calendar = new FullCalendar.Calendar($('calendar'), {
           initialView: PHONE.matches ? 'timeGrid3Day' : 'timeGridWeek',
@@ -544,33 +640,24 @@
           loading: isLoading => { $('calendar').classList.toggle('loading', isLoading); },
 
           events: (info, success, failure) => {
-            fetchSlots(info.startStr, info.endStr)
+            const request = visibleSlots(info.start, info.end);
+            const saved = firstLoad && savedSlots(info.start, info.end);
+            firstLoad = false;
+            if (saved) {
+              $('status').textContent = 'Обновление…';
+              request.then(() => calendar.refetchEvents(), showLoadError).finally(() => { $('status').textContent = ''; });
+              Promise.resolve(saved.map(toEvent)).then(success);
+              return;
+            }
+            request
               .then(slots => {
-                if (calendar.view.type.startsWith('timeGrid')) {
-                  const length = Math.round((info.end - info.start) / (24 * HOUR));
-                  for (const days of [length, -length]) {
-                    fetchSlots(calendar.formatIso(shiftDays(info.start, days)), calendar.formatIso(shiftDays(info.end, days)))
-                      .catch(() => {}); // a failed prefetch is retried when that range is opened
-                  }
-                }
-                return slots;
+                loadedAt = Date.now();
+                if (loadError && $('error').textContent === loadError) $('error').textContent = '';
+                loadError = '';
+                success(slots.map(toEvent));
               })
-              .then(slots => success(slots.map(slot => ({
-                id: slot.id,
-                title: slot.title,
-                start: slot.start,
-                end: slot.end,
-                allDay: slot.allDay,
-                color: slot.color,
-                textColor: textColorFor(slot.color),
-                startEditable: slot.editable,
-                durationEditable: false, // exact length is set in the dialog
-                canEdit: slot.editable,
-                seriesId: slot.seriesId,
-                until: slot.until,
-              }))))
               .catch(err => {
-                $('error').textContent = err.message;
+                showLoadError(err);
                 failure(err);
               });
           },
@@ -594,7 +681,7 @@
             $('error').textContent = '';
             try {
               await api('moveSlot', { eventId: event.id, start: event.start.toISOString(), end: event.end.toISOString() });
-              slotCache.clear(); // the screen is already right; other cached weeks may hold this slot
+              slotCache = []; // the screen is already right; other cached weeks may hold this slot
             } catch (err) {
               $('error').textContent = err.message;
               info.revert();
@@ -662,9 +749,14 @@
         });
 
         function reload() {
-          slotCache.clear();
+          slotCache = [];
           calendar.refetchEvents();
         }
+
+        // Phones keep tabs open for days: coming back to the page shows the current schedule.
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden && Date.now() - loadedAt >= CACHE_MS) reload();
+        });
 
         const info = await whoami;
         me = info.me;

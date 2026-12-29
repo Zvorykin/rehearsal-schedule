@@ -19,7 +19,7 @@ docs/index.html + FullCalendar   --fetch POST /exec-->  Code.js  --Advanced Cale
 ```
 
 - Deployment: **Execute as: Me**, **Who has access: Anyone**. Visitors need no Google account and no calendar rights. The script makes every change as the owner.
-- Identity: one secret link per band, `https://zvorykin.github.io/rehearsal-schedule/?band=<token>`. The page sets `referrer` to `no-referrer`, so the token does not leak to other sites. A link without a valid token opens the view read-only. An admin token can edit every band's slots.
+- Identity: one secret link per band, `https://zvorykin.github.io/rehearsal-schedule/#band=<token>`. The token is in the fragment, so browsers never send it to GitHub Pages or other sites. Old `?band=<token>` links still work; the page rewrites them to `#band=` in the address bar. A link without a valid token opens the view read-only. An admin token can edit every band's slots.
 - Every write goes through the server, which checks the band token and ownership. Overlaps between bands are allowed (decided 2026-12-18): changeovers and shared sessions happen, so the page shows overlapping slots side by side. The browser is never trusted.
 
 ### Files
@@ -30,6 +30,7 @@ docs/index.html + FullCalendar   --fetch POST /exec-->  Code.js  --Advanced Cale
 | `src/Code.js` | `doPost` JSON API, the rule checks, `setup()` |
 | `docs/index.html` | Page on GitHub Pages: FullCalendar week view, band colors, create/move/delete dialogs |
 | `.clasp.json` | Script ID for `clasp` (safe to commit) |
+| `tests/` | `npm test`: `code.test.js` runs `src/Code.js` on in-memory Google services (`fake-google.js`); `page.spec.js` runs the page in Chromium against the same backend. Both report uncovered lines |
 
 ### Configuration (Script Properties, set by `setup()`)
 
@@ -37,7 +38,7 @@ docs/index.html + FullCalendar   --fetch POST /exec-->  Code.js  --Advanced Cale
 - `BAND_LIST`: JSON `[{id, name, color, token, calendarId}]`. The admin manages bands from the page ("Группы" dialog): add, rename, recolor, delete, copy links. Renaming keeps the link. Adding a band creates its calendar; renaming or recoloring also renames the calendar and recolors it in the owner's calendar list. Deleting a band disables its link, moves its bookings to the main calendar (grey, admin-only) and deletes its calendar. Google Calendar event titles keep the name they were created with. (Until 2026-12-18 bands were in `bands.json`; migrated with their tokens.)
 - `ADMIN_TOKEN`: random token for the owner's link.
 
-Tokens are generated with `Utilities.getUuid()`. Rotating a leaked token means changing it in Script Properties and sending the band the new link.
+Tokens are generated with `Utilities.getUuid()`. To replace a leaked band link, press "Новая ссылка" in the "Группы" dialog and send the band the new link. The admin token is replaced in Script Properties.
 
 ### Data model
 
@@ -56,6 +57,8 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 | `createSlot(token, {start, end, until?})` | Valid band token |
 | `moveSlot(token, eventId, start, end, scope)` | Owner band or admin. `scope` is `this` (one occurrence) or `following` (this and later occurrences; needs `until`) |
 | `deleteSlot(token, eventId, scope)` | Owner band or admin. Same `scope` |
+| `seriesEnd(token, eventId)` | Owner band or admin. End date of the occurrence's series; the dialog asks for it when it opens |
+| `resetBandLink(token, bandId)` | Admin. New token for a band; the old link stops working |
 
 - Recurring slots: weekly only, with an end date at most 366 days ahead. To extend a series, open its latest occurrence, choose "This and following dates" and set a later end date.
 - Errors return a plain message that the page shows to the user (for example "You can change only your own band's slots.").
@@ -77,6 +80,14 @@ The page is not served by Apps Script. With several Google accounts signed in, G
 - 2026-12-18: phones (up to 600px wide) get "День" and "3 дня" views (3 days by default) instead of the week, short period labels ("08–11"), and the toolbar title on its own line.
 - 2026-12-21: one Google calendar per band, public read-only, so anyone can see a band's rehearsals in their own calendar app; a band link shows only its own calendar ("В Google Календарь" and "Копировать iCal" buttons next to the band name in the header); the admin gets every calendar's links in the Группы dialog. Calendar IDs are not sent to view-only links. The page still shows all calendars together; each load reads one more calendar per band (about 0.2–0.4 s each, sequential). Migrated (`setup()` run by the owner) and deployed as @12; public iCal feeds of all calendars answer 200. `listSlots` for 3 weeks with 5 calendars: 2.7–3.6 s.
 - 2026-12-29: a horizontal swipe over the grid (finger or mouse drag) opens the next or previous period in every view. With a mouse, a drag that starts on an editable booking still moves the booking; with a finger, moving a booking needs a long press.
+- 2026-12-29: deployed:
+  - tests for the API and the page (`npm test`);
+  - "Эту и следующие даты" keeps later occurrences that were deleted (`EXDATE`) or moved one by one; still to be checked against the real Google Calendar;
+  - deleting a band stops if any booking could not be moved to the main calendar;
+  - coming back to a tab older than 2 minutes reloads the schedule; load errors go away after the next good load; a Google error page gives a readable message;
+  - "Новая ссылка" button per band;
+  - one request loads the visible week and its neighbours; the last schedule is kept in `localStorage` and shown read-only until the server answers; `listSlots` no longer reads every series;
+  - tokens moved to the URL fragment; `integrity` hashes on the FullCalendar scripts.
 - Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases

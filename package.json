@@ -3,12 +3,18 @@
   "version": "1.0.0",
   "description": "Shared rehearsal room schedule: Google Calendar + Apps Script API + static week view",
   "scripts": {
+    "test": "npm run test:api && npm run test:page",
+    "test:api": "node --test --experimental-test-coverage --test-coverage-include=src/Code.js tests/code.test.js",
+    "test:page": "playwright test",
     "push": "clasp push --force",
     "deploy": "npm run push && clasp redeploy AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz"
   },
   "type": "commonjs",
   "devDependencies": {
-    "@google/clasp": "^3.4.1"
+    "@fullcalendar/core": "6.1.22",
+    "@google/clasp": "^3.4.1",
+    "@playwright/test": "1.66.1",
+    "fullcalendar": "6.1.22"
   },
   "private": true
 }

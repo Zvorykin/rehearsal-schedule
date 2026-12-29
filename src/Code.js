@@ -43,8 +43,13 @@ function setup() {
 
   Logger.log('Main calendar: %s', props.getProperty('CALENDAR_ID'));
   Logger.log('Links (secret, one per band):');
-  Logger.log('  Admin: %s?band=%s', PAGE_URL, props.getProperty('ADMIN_TOKEN'));
-  getBands().forEach(band => Logger.log('  %s: %s?band=%s (calendar %s)', band.name, PAGE_URL, band.token, band.calendarId));
+  Logger.log('  Admin: %s', secretUrl(props.getProperty('ADMIN_TOKEN')));
+  getBands().forEach(band => Logger.log('  %s: %s (calendar %s)', band.name, secretUrl(band.token), band.calendarId));
+}
+
+/** The token is in the fragment, which browsers never send to the page's server. */
+function secretUrl(token) {
+  return PAGE_URL + '#band=' + encodeURIComponent(token);
 }
 
 /**
@@ -56,12 +61,13 @@ function setup() {
  * or {"ok": false, "error": "<message>"}.
  */
 const API = {
-  whoami, listSlots, createSlot, moveSlot, deleteSlot,
-  listBands, addBand, updateBand, deleteBand,
+  whoami, listSlots, seriesEnd, createSlot, moveSlot, deleteSlot,
+  listBands, addBand, updateBand, resetBandLink, deleteBand,
 };
 
 const MAX_SLOT_HOURS = 12;
 const MAX_REPEAT_DAYS = 366;
+const DAY_MS = 24 * 3600000;
 const MAX_BAND_NAME = 40;
 
 function doPost(e) {
@@ -129,16 +135,24 @@ function updateBand({ token, bandId, name, color }) {
   });
 }
 
+/** Gives a band a new secret link, e.g. when the old one leaked; the old link stops working. */
+function resetBandLink({ token, bandId }) {
+  requireAdmin(token);
+  return changeBands(bands => { findBand(bands, bandId).token = Utilities.getUuid(); });
+}
+
 function deleteBand({ token, bandId }) {
   requireAdmin(token);
   return changeBands(bands => {
     const band = findBand(bands, bandId);
     if (band.calendarId) {
       moveEvents(band.calendarId, getCalendarId(), {});
-      // Delete the calendar only if nothing was left behind.
-      if (!(Calendar.Events.list(band.calendarId, { maxResults: 1 }).items || []).length) {
-        Calendar.Calendars.remove(band.calendarId);
+      // Deleting a calendar deletes its events, so stop if anything was left behind. Cancelled
+      // occurrences are listed too; they hold no booking.
+      if (listAll(band.calendarId, {}).some(event => event.status !== 'cancelled')) {
+        throw new Error('Не все брони удалось перенести, группа не удалена. Попробуйте ещё раз.');
       }
+      Calendar.Calendars.remove(band.calendarId);
     }
     bands.splice(bands.indexOf(band), 1);
   });
@@ -196,7 +210,7 @@ function adminView(bands) {
       name: band.name,
       color: band.color,
       calendarId: band.calendarId,
-      url: PAGE_URL + '?band=' + encodeURIComponent(band.token),
+      url: secretUrl(band.token),
     })),
   };
 }
@@ -236,25 +250,22 @@ function checkBand(bands, exceptId, name, color) {
 
 /**
  * Occurrences between `from` and `to` (RFC 3339), recurring series expanded.
- * Editable occurrences of a weekly series carry `seriesId` and the series end (`until`).
+ * Editable occurrences of a weekly series carry `seriesId`; seriesEnd() tells when the series ends.
  */
 function listSlots({ token, from, to }) {
   const caller = resolveCaller(token);
   const range = { timeMin: parseTime(from).toISOString(), timeMax: parseTime(to).toISOString(), singleEvents: true };
-  return getCalendars().flatMap(cal => {
-    const untilBySeries = {};
-    return listAll(cal.id, range).map(event => {
-      const slot = toSlot(event, caller, cal);
-      if (event.recurringEventId && slot.editable) {
-        if (!(event.recurringEventId in untilBySeries)) {
-          untilBySeries[event.recurringEventId] = untilOf(Calendar.Events.get(cal.id, event.recurringEventId));
-        }
-        slot.seriesId = event.recurringEventId;
-        slot.until = untilBySeries[event.recurringEventId];
-      }
-      return slot;
-    });
-  });
+  return getCalendars().flatMap(cal => listAll(cal.id, range).map(event => {
+    const slot = toSlot(event, caller, cal);
+    if (event.recurringEventId && slot.editable) slot.seriesId = event.recurringEventId;
+    return slot;
+  }));
+}
+
+/** End of the series an occurrence belongs to. Separate from listSlots: it costs a call per series. */
+function seriesEnd({ token, eventId }) {
+  const { cal, event } = getEditableEvent(requireCaller(token), eventId);
+  return { until: untilOf(getSeries(cal, event)) };
 }
 
 /**
@@ -280,6 +291,7 @@ function createSlot({ token, start, end, bandId, until }) {
  * Changes the time of one event. For an occurrence of a weekly series, `scope` is
  * "this" (only this occurrence) or "following" (this and later occurrences: the series
  * ends before this occurrence and a new weekly series starts at the new time, until `until`).
+ * Later occurrences that were deleted or moved one by one stay deleted or moved.
  */
 function moveSlot({ token, eventId, start, end, scope, until }) {
   const caller = requireCaller(token);
@@ -288,16 +300,58 @@ function moveSlot({ token, eventId, start, end, scope, until }) {
 
   if (scope === 'following') {
     const series = getSeries(cal, event);
+    const rule = weeklyRule(range, until);
+    const { skipped, moved } = laterChanges(cal, series, event, range, parseTime(until));
     // Create the new series first: if ending the old one fails, a duplicate is visible, nothing is lost.
     const created = Calendar.Events.insert(Object.assign({
       summary: series.summary,
-      recurrence: [weeklyRule(range, until)],
+      recurrence: [rule].concat(skipped.length ? 'EXDATE:' + skipped.map(utcStamp).join(',') : []),
     }, times(range)), cal.id);
+    if (moved.length) {
+      const occurrences = occurrencesByStart(cal, created, parseTime(until));
+      moved.forEach(({ week, start, end }) =>
+        Calendar.Events.patch({ start, end }, cal.id, occurrences.get(week.getTime()).id));
+    }
     endSeriesBefore(cal, series, event);
     return toSlot(created, caller, cal);
   }
   const patched = Calendar.Events.patch(times(range), cal.id, event.id);
   return toSlot(patched, caller, cal);
+}
+
+/**
+ * One-off changes of a weekly series after `occurrence`, as weeks of the new series that replaces it
+ * from `range.start` until `until`: `skipped` weeks, and `moved` ones with their own start and end.
+ */
+function laterChanges(cal, series, occurrence, range, until) {
+  const week = 7 * DAY_MS;
+  const first = Date.parse(occurrence.originalStartTime.dateTime);
+  const shift = range.start - first;
+  const length = Date.parse(series.end.dateTime) - Date.parse(series.start.dateTime);
+  // An occurrence may have been moved past `until`, so look further.
+  const occurrences = occurrencesByStart(cal, series, new Date(until.getTime() + MAX_REPEAT_DAYS * DAY_MS));
+  const seriesEnd = untilOf(series);
+  const last = Math.min(until - shift, seriesEnd ? Date.parse(seriesEnd) : Math.max(...occurrences.keys()));
+  const skipped = [];
+  const moved = [];
+  for (let time = first + week; time <= last; time += week) {
+    const event = occurrences.get(time);
+    if (!event) {
+      skipped.push(new Date(time + shift));
+      continue;
+    }
+    const start = Date.parse(event.start.dateTime);
+    if (start !== time || Date.parse(event.end.dateTime) - start !== length) {
+      moved.push({ week: new Date(time + shift), start: event.start, end: event.end });
+    }
+  }
+  return { skipped, moved };
+}
+
+/** Occurrences of a series that start before `before`: Map from the original start (ms) to the event. */
+function occurrencesByStart(cal, series, before) {
+  const events = allPages(page => Calendar.Events.instances(cal.id, series.id, Object.assign(page, { timeMax: before.toISOString() })));
+  return new Map(events.map(event => [Date.parse(event.originalStartTime.dateTime), event]));
 }
 
 /** Deletes one event; for a series occurrence with scope "following", also every later one. */
@@ -320,7 +374,7 @@ function times(range) {
 function weeklyRule(range, until) {
   const last = parseTime(until);
   if (last < range.start) throw new Error('Дата окончания повтора должна быть позже первой даты.');
-  if (last - range.start > MAX_REPEAT_DAYS * 24 * 3600000) {
+  if (last - range.start > MAX_REPEAT_DAYS * DAY_MS) {
     throw new Error('Еженедельная бронь может повторяться не дольше ' + MAX_REPEAT_DAYS + ' дней.');
   }
   return 'RRULE:FREQ=WEEKLY;UNTIL=' + utcStamp(last);
@@ -380,12 +434,17 @@ function toSlot(event, caller, cal) {
   };
 }
 
-/** Every event of a calendar that matches `params`, across pages. */
+/** Every event of a calendar that matches `params`. */
 function listAll(calendarId, params) {
+  return allPages(page => Calendar.Events.list(calendarId, Object.assign(page, params)));
+}
+
+/** Events of every page. A page may be empty and still not be the last one. */
+function allPages(fetchPage) {
   const events = [];
   let pageToken;
   do {
-    const page = Calendar.Events.list(calendarId, Object.assign({ maxResults: 2500, pageToken }, params));
+    const page = fetchPage({ maxResults: 2500, pageToken });
     events.push(...(page.items || []));
     pageToken = page.nextPageToken;
   } while (pageToken);
