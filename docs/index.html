@@ -706,6 +706,14 @@
         let swipe = null; // { id, x, y, dx, active } while a pointer is down
         let swiped = false; // the click that ends a swipe must not open the dialog
 
+        // Opens the next (1) or previous (-1) period, or stays (0); the grid slides in from `from` px.
+        function turn(direction, from = direction * harness.offsetWidth / 3) {
+          if (direction > 0) calendar.next();
+          if (direction < 0) calendar.prev();
+          if (reducedMotion.matches) return;
+          harness.animate([{ transform: `translateX(${from}px)` }, { transform: 'none' }], { duration: 200, easing: 'ease-out' });
+        }
+
         function endSwipe(direction = 0) {
           if (!swipe) return;
           const { dx, active } = swipe;
@@ -713,11 +721,8 @@
           if (!active) return;
           setTimeout(() => { swiped = false; }, 300);
           harness.style.transform = '';
-          if (direction > 0) calendar.next();
-          if (direction < 0) calendar.prev();
-          if (reducedMotion.matches) return;
-          const from = direction ? direction * harness.offsetWidth / 3 : dx;
-          harness.animate([{ transform: `translateX(${from}px)` }, { transform: 'none' }], { duration: 200, easing: 'ease-out' });
+          if (direction) turn(direction);
+          else turn(0, dx);
         }
 
         $('calendar').addEventListener('pointerdown', e => {
@@ -747,6 +752,34 @@
         window.addEventListener('pointercancel', e => {
           if (swipe && e.pointerId === swipe.id) endSwipe();
         });
+
+        // Wheel over the grid: down (or right) opens the next period, up (or left) the previous one.
+        // One turn of the wheel changes one period, however many events it sends: a touchpad keeps
+        // sending them after the fingers are gone. A page taller than the window scrolls to its edge first.
+        const WHEEL_MIN = 30; // px needed to change the period
+        const WHEEL_PAUSE = 150; // ms without wheel events that end a turn
+        let wheel = null; // { at, moved, scrolls, done } of the current turn
+
+        function pageScrolls(down) {
+          const { scrollTop, clientHeight, scrollHeight } = document.scrollingElement;
+          return down ? scrollTop + clientHeight < scrollHeight - 1 : scrollTop > 0;
+        }
+
+        harness.addEventListener('wheel', e => {
+          if (e.ctrlKey || e.buttons) return; // zoom, or a drag in progress
+          const sideways = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+          const delta = sideways ? e.deltaX : e.deltaY;
+          if (!wheel || e.timeStamp - wheel.at > WHEEL_PAUSE) {
+            wheel = { moved: 0, scrolls: !sideways && pageScrolls(delta > 0), done: false };
+          }
+          wheel.at = e.timeStamp;
+          if (wheel.scrolls) return;
+          e.preventDefault();
+          wheel.moved += delta;
+          if (wheel.done || Math.abs(wheel.moved) < WHEEL_MIN) return;
+          wheel.done = true;
+          turn(Math.sign(wheel.moved));
+        }, { passive: false });
 
         function reload() {
           slotCache = [];

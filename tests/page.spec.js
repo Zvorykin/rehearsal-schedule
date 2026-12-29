@@ -534,6 +534,71 @@ test.describe('swipe', () => {
     await expect(title(page)).toHaveText(current);
   });
 
+  test.describe('mouse wheel', () => {
+    test.use({ viewport: { width: 1280, height: 1000 } });
+    const day = (page, date) => page.locator(`.fc-timegrid-col[data-date="2026-12-${date}"]`);
+    const pause = page => page.waitForTimeout(250); // ends a turn of the wheel
+    async function overGrid(page) {
+      const { x, y } = await cell(page, 17, '11:00');
+      await page.mouse.move(x, y);
+    }
+
+    test('down opens the next week, up the previous one', async ({ page }) => {
+      await open(page);
+      await overGrid(page);
+      await page.mouse.wheel(0, 100);
+      await expect(day(page, 21)).toHaveCount(1);
+      await pause(page);
+      await page.mouse.wheel(0, -100);
+      await expect(day(page, 14)).toHaveCount(1);
+      await pause(page);
+      await page.mouse.wheel(-100, 0);
+      await expect(day(page, '07')).toHaveCount(1);
+    });
+
+    test('many events of one turn change one week', async ({ page }) => {
+      await open(page);
+      await page.evaluate(() => {
+        const grid = document.querySelector('.fc-view-harness');
+        for (let i = 0; i < 20; i++) grid.dispatchEvent(new WheelEvent('wheel', { deltaY: 20, bubbles: true, cancelable: true }));
+      });
+      await expect(day(page, 21)).toHaveCount(1);
+    });
+
+    test('a tiny turn, zoom, a held button and the toolbar keep the week', async ({ page }) => {
+      await open(page);
+      await overGrid(page);
+      await page.mouse.wheel(0, 10);
+      await pause(page);
+      // Playwright's own wheel events never say that a button is held.
+      await page.evaluate(() => {
+        for (const state of [{ ctrlKey: true }, { buttons: 1 }]) {
+          document.querySelector('.fc-view-harness')
+            .dispatchEvent(new WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true, ...state }));
+        }
+      });
+      await page.locator('.fc-toolbar-title').hover();
+      await page.mouse.wheel(0, 100);
+      await pause(page);
+      await expect(day(page, 14)).toHaveCount(1);
+    });
+
+    test('a page taller than the window scrolls first', async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 400 });
+      await open(page);
+      await page.mouse.move(640, 350);
+      await page.mouse.wheel(0, 2000);
+      await expect.poll(() => page.evaluate(() => {
+        const { scrollTop, clientHeight, scrollHeight } = document.scrollingElement;
+        return scrollTop > 0 && scrollTop + clientHeight >= scrollHeight - 1;
+      })).toBe(true);
+      await expect(day(page, 14)).toHaveCount(1);
+      await pause(page);
+      await page.mouse.wheel(0, 100);
+      await expect(day(page, 21)).toHaveCount(1);
+    });
+  });
+
   test.describe('on a phone', () => {
     test.use({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
 

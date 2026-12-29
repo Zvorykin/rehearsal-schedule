@@ -88,6 +88,7 @@ The page is not served by Apps Script. With several Google accounts signed in, G
   - "Новая ссылка" button per band;
   - one request loads the visible week and its neighbours; the last schedule is kept in `localStorage` and shown read-only until the server answers; `listSlots` no longer reads every series;
   - tokens moved to the URL fragment; `integrity` hashes on the FullCalendar scripts.
+- 2026-12-29: the mouse wheel over the grid opens the next (down) or previous (up) period in every view, one period per turn of the wheel. If the page is taller than the window, it scrolls to its edge first.
 - Web app deployment ID: `AKfycby6A8UswgYffttX6IdTQQJi0pwr4-mij2uvL64gE1zjPmeKgwe5objOLi2DxRqOtPLz`. Update it with `npx clasp push && npx clasp redeploy <id>` so the API URL in `docs/index.html` stays the same. The page updates on `git push` to `main`.
 
 ## Phases
