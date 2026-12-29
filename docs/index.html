@@ -69,7 +69,9 @@
       #error:empty, #slot-error:empty, #bands-error:empty { display: none; }
 
       /* Calendar card. */
-      #calendar { background: var(--card); border-radius: 14px; box-shadow: var(--shadow); padding: 12px 16px 16px; }
+      #calendar { background: var(--card); border-radius: 14px; box-shadow: var(--shadow); padding: 12px 16px 16px; overflow-x: clip; }
+      /* Horizontal swipes go to the page (see "Swipe" in the script); the browser keeps scrolling and zoom. */
+      .fc .fc-view-harness, .fc .fc-view-harness * { touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; }
       .fc {
         --fc-page-bg-color: var(--card); --fc-neutral-bg-color: var(--stripe); --fc-neutral-text-color: var(--muted);
         --fc-border-color: var(--line); --fc-today-bg-color: var(--accent-soft); --fc-highlight-color: var(--accent-soft);
@@ -574,15 +576,17 @@
           },
 
           dateClick: info => {
-            if (!me) return;
+            if (!me || swiped) return;
             const start = new Date(info.date);
             if (info.allDay) start.setHours(Number(PERIODS.first.slice(0, 2)), 0, 0, 0);
             openDialog(null, start, new Date(start.getTime() + PERIODS.hours * HOUR));
           },
 
           eventClick: info => {
-            if (info.event.extendedProps.canEdit) openDialog(info.event, info.event.start, info.event.end);
+            if (info.event.extendedProps.canEdit && !swiped) openDialog(info.event, info.event.start, info.event.end);
           },
+
+          eventDragStart: () => endSwipe(), // a long press moves the booking, not the calendar
 
           eventDrop: async info => {
             const { event } = info;
@@ -604,6 +608,57 @@
         PHONE.addEventListener('change', () => {
           calendar.setOption('headerToolbar', toolbar());
           if (calendar.view.type.startsWith('timeGrid')) calendar.changeView(PHONE.matches ? 'timeGrid3Day' : 'timeGridWeek');
+        });
+
+        // Swipe: a horizontal drag over the grid, by finger or mouse, opens the next or previous period
+        // of the current view. The grid follows the pointer, then the new period slides in.
+        const SWIPE_START = 15; // px before a drag counts as a swipe and no longer as a click
+        const SWIPE_MIN = 50; // px needed to change the period
+        const harness = $('calendar').querySelector('.fc-view-harness');
+        const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+        let swipe = null; // { id, x, y, dx, active } while a pointer is down
+        let swiped = false; // the click that ends a swipe must not open the dialog
+
+        function endSwipe(direction = 0) {
+          if (!swipe) return;
+          const { dx, active } = swipe;
+          swipe = null;
+          if (!active) return;
+          setTimeout(() => { swiped = false; }, 300);
+          harness.style.transform = '';
+          if (direction > 0) calendar.next();
+          if (direction < 0) calendar.prev();
+          if (reducedMotion.matches) return;
+          const from = direction ? direction * harness.offsetWidth / 3 : dx;
+          harness.animate([{ transform: `translateX(${from}px)` }, { transform: 'none' }], { duration: 200, easing: 'ease-out' });
+        }
+
+        $('calendar').addEventListener('pointerdown', e => {
+          endSwipe(); // a second finger cancels the swipe
+          if (!e.isPrimary || e.button !== 0 || !harness.contains(e.target)) return;
+          // The mouse drags a booking at once; a finger needs a long press for that, so it can swipe there.
+          if (e.pointerType === 'mouse' && e.target.closest('.fc-event-draggable')) return;
+          swipe = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, active: false };
+        });
+        window.addEventListener('pointermove', e => {
+          if (!swipe || e.pointerId !== swipe.id) return;
+          const dx = swipe.dx = e.clientX - swipe.x;
+          const dy = Math.abs(e.clientY - swipe.y);
+          if (!swipe.active) {
+            if (Math.max(Math.abs(dx), dy) < SWIPE_START) return;
+            if (dy >= Math.abs(dx)) return endSwipe();
+            swipe.active = swiped = true;
+            // FullCalendar drops a pending long press when the page scrolls. A swipe must drop it too,
+            // or a slow swipe that starts on a booking would move that booking.
+            window.dispatchEvent(new Event('scroll'));
+          }
+          harness.style.transform = `translateX(${dx}px)`;
+        });
+        window.addEventListener('pointerup', e => {
+          if (swipe && e.pointerId === swipe.id) endSwipe(Math.abs(swipe.dx) >= SWIPE_MIN ? -Math.sign(swipe.dx) : 0);
+        });
+        window.addEventListener('pointercancel', e => {
+          if (swipe && e.pointerId === swipe.id) endSwipe();
         });
 
         function reload() {
